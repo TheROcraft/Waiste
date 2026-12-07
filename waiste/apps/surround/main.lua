@@ -29,7 +29,7 @@ local DEFAULTS = {
     upmix = "ambient",
     distance = true,
     screen = true,
-    eq = { bass = 0, mid = 0, treble = 0 },
+    eq = { sub = 0, bass = 0, mid = 0, presence = 0, treble = 0 },
     subGain = 6,
     range = 0,
     loop = "off",
@@ -894,7 +894,7 @@ local function drawOptionsTab()
     y = y + 1
     screen:text(L, y, "Lautstärke:", colors.lightGray, colors.black)
     stepper(C, y, ("%3d%%"):format(math.floor(cfg.volume * 100 + 0.5)), function(d)
-        cfg.volume = clamp(math.floor((cfg.volume + d * 0.1) * 10 + 0.5) / 10, 0, 1)
+        cfg.volume = clamp(math.floor((cfg.volume + d * 0.1) * 10 + 0.5) / 10, 0, eq.MAX_VOLUME)
         save()
     end)
     y = y + 1
@@ -962,6 +962,7 @@ local function drawEqTab()
     local on = eq.active(cfg.eq)
     screen:text(2, 2, "Equalizer", colors.yellow, colors.black)
     screen:text(13, 2, on and "an" or "aus (alles 0 dB)", on and colors.lime or colors.gray, colors.black)
+    if player.limiting then screen:text(W - 8, 2, "Limiter", colors.orange, colors.black) end
 
     local barX, steps = 14, eq.MAX - eq.MIN + 1
     local y = 4
@@ -983,42 +984,57 @@ local function drawEqTab()
         })
         screen:button(barX + steps, y, "+", { bg = colors.gray, onClick = function() setBand(band.id, v + eq.STEP) end })
         screen:text(barX + steps + 4, y, ("%+d dB"):format(v), v == 0 and colors.gray or colors.white, colors.black)
-        screen:text(barX, y + 1, band.hint, colors.gray, colors.black)
-        y = y + 3
+        screen:text(barX, y + 1, ui.fit(band.hint, W - barX), colors.gray, colors.black)
+        y = y + 2
     end
 
-    screen:text(2, y, "Voreinstellungen:", colors.lightGray, colors.black)
+    -- Voreinstellungen
     local x = 2
-    y = y + 1
     for _, p in ipairs(eq.presets) do
-        local active = (cfg.eq.bass or 0) == p.bass and (cfg.eq.mid or 0) == p.mid and (cfg.eq.treble or 0) == p.treble
+        local active = true
+        for _, b in ipairs(eq.bands) do
+            if (cfg.eq[b.id] or 0) ~= (p[b.id] or 0) then active = false end
+        end
         x = screen:button(x, y, p.name, {
             bg = active and colors.blue or colors.gray,
             onClick = function()
-                cfg.eq.bass, cfg.eq.mid, cfg.eq.treble = p.bass, p.mid, p.treble
+                for _, b in ipairs(eq.bands) do cfg.eq[b.id] = p[b.id] or 0 end
                 save()
             end,
         }) + 1
     end
-    y = y + 2
+    y = y + 1
+
+    -- Zeile mit - Wert + und Hinweis
+    local function stepRow(label, value, text, color, set, hint, hintColor)
+        screen:text(2, y, label, colors.white, colors.black)
+        local sx = screen:button(barX - 3, y, "-", { bg = colors.gray, onClick = function() set(-1) end }) + 1
+        screen:text(sx, y, text, color, colors.black)
+        screen:region(sx, y, #text, 1, { onScroll = function(dir) set(-dir) end })
+        sx = screen:button(sx + #text + 1, y, "+", { bg = colors.gray, onClick = function() set(1) end }) + 2
+        screen:text(sx, y, ui.fit(hint, W - sx), hintColor or colors.gray, colors.black)
+        y = y + 1
+    end
+
+    local volume = cfg.volume or 1
+    stepRow("Lautst.", volume, ("%d%%"):format(math.floor(volume * 100 + 0.5)),
+        volume > 1 and colors.orange or colors.white,
+        function(d)
+            cfg.volume = clamp(math.floor((volume + d * 0.1) * 10 + 0.5) / 10, 0, eq.MAX_VOLUME)
+            save()
+        end,
+        volume > 1 and "Boost mit Limiter" or "bis 300% möglich")
+
     local sub = clamp(tonumber(cfg.subGain) or 0, 0, 12)
     local hasSub = false
     for _, g in ipairs(cfg.groups) do
         if room.modeOf(cfg, g) == "low" then hasSub = true break end
     end
-    screen:text(2, y, "Sub-Pegel", colors.white, colors.black)
-    local sx = screen:button(barX - 3, y, "-", { bg = colors.gray, onClick = function()
-        cfg.subGain = clamp(sub - 1, 0, 12); save()
-    end }) + 1
-    local label = ("%+d dB"):format(sub)
-    screen:text(sx, y, label, colors.white, colors.black)
-    screen:region(sx, y, #label, 1, { onScroll = function(dir) cfg.subGain = clamp(sub - dir, 0, 12); save() end })
-    sx = screen:button(sx + #label + 1, y, "+", { bg = colors.gray, onClick = function()
-        cfg.subGain = clamp(sub + 1, 0, 12); save()
-    end }) + 2
-    screen:text(sx, y, ui.fit(hasSub and "nur Speaker auf Subwoofer" or "kein Subwoofer im Raum", W - sx),
-        colors.gray, colors.black)
-    screen:text(2, y + 1, ui.fit("Anheben macht den Rest leiser (kein Übersteuern).", W - 2), colors.gray, colors.black)
+    stepRow("Sub-Pegel", sub, ("%+d dB"):format(sub), colors.white,
+        function(d) cfg.subGain = clamp(sub + d, 0, 12); save() end,
+        hasSub and "nur Speaker auf Subwoofer" or "kein Subwoofer im Raum")
+
+    screen:text(2, y, ui.fit("Limiter verhindert Übersteuern bei Boost und EQ.", W - 2), colors.gray, colors.black)
 end
 
 ------------------------------------------------------------------------------------------------
@@ -1082,11 +1098,13 @@ local function drawPlayer()
     -- Lautstärke
     local vx = W - 10
     local function vol(d)
-        cfg.volume = clamp(math.floor((cfg.volume + d) * 10 + 0.5) / 10, 0, 1)
+        cfg.volume = clamp(math.floor((cfg.volume + d) * 10 + 0.5) / 10, 0, eq.MAX_VOLUME)
         save()
     end
     vx = screen:button(vx, y2, "-", { bg = colors.gray, onClick = function() vol(-0.1) end })
-    screen:text(vx, y2, ("%4d%%"):format(math.floor(cfg.volume * 100 + 0.5)), colors.white, colors.gray)
+    -- über 100%: orange (Verstärkung mit Limiter), rot wenn der Limiter gerade stark arbeitet
+    local vcol = cfg.volume > 1 and (player.limiting and colors.red or colors.orange) or colors.white
+    screen:text(vx, y2, ("%4d%%"):format(math.floor(cfg.volume * 100 + 0.5)), vcol, colors.gray)
     screen:button(vx + 5, y2, "+", { bg = colors.gray, onClick = function() vol(0.1) end })
     screen:region(W - 10, y2, 11, 1, { onScroll = function(dir) vol(-dir * 0.05) end })
 end

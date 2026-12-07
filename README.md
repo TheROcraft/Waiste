@@ -69,9 +69,14 @@ Updates benutzt.
 Bass-Trennung, Stereo-Upmix, Abstand ausgleichen, Reichweite der Speaker, Lautstärke,
 alle Speaker testen, Autostart, Bildschirm an/aus, Updates.
 
-**EQ** (Tab *EQ*): Bass (unter ~150 Hz), Mitten (~1 kHz) und Höhen (über ~5 kHz), je −12 bis +12 dB.
-Balken anklicken, Mausrad oder `-`/`+`; Voreinstellungen *Flach*, *Bass+*, *Bass++*, *Sprache*, *Hell*.
-Damit nichts übersteuert, wird beim Anheben der Rest entsprechend leiser – ggf. die Lautstärke erhöhen.
+**EQ** (Tab *EQ*): 5 Bänder je −12 bis +12 dB – Tiefbass (70 Hz), Bass (200 Hz), Mitten (1 kHz),
+Präsenz (3,5 kHz), Höhen (10 kHz). Balken anklicken, Mausrad oder `-`/`+`; Voreinstellungen *Flach*, *Bass+*,
+*Bass++*, *Kino*, *Sprache*, *Hell*.
+
+**Lautstärke bis 300 %** (unten in der Leiste, im EQ-Tab oder in den Optionen): Über 100 % verstärkt Waiste
+selbst und ein **Limiter** regelt Spitzen sanft herunter, statt sie abzuschneiden – lauter ohne Kratzen.
+Die Zahl wird dann orange. EQ-Anhebungen senken das Signal nur noch um die Hälfte ab, den Rest fängt
+ebenfalls der Limiter. EQ und Boost brauchen Rechenzeit; bei 5.1/7.1-Dateien eher sparsam einsetzen.
 Für richtig viel Bass zusätzlich einen Speaker als *Subwoofer* einstellen. **Sub-Pegel** (0 bis +12 dB,
 Standard +6 dB) macht nur die Subwoofer lauter – mit Bass-Trennung spielt nur noch der Sub den Bass statt
 aller Speaker, ohne Anhebung fehlt sonst Bass.

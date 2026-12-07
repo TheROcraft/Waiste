@@ -325,13 +325,20 @@ function Player:playTrack(track, startPos)
         local data = src:read(chunkFrames * frameBytes)
         if not data or #data < frameBytes then break end
         data = data:sub(1, #data - #data % frameBytes)
-        -- Equalizer (nur wenn eingestellt; Änderungen gelten ab dem nächsten Block)
-        local key = eq.key(self.cfg.eq)
+        -- Equalizer + Verstärkung über 100% mit Limiter (nur wenn nötig; Änderungen gelten ab dem nächsten Block)
+        local boost = math.max(1, math.min(eq.MAX_VOLUME, tonumber(self.cfg.volume) or 1))
+        local key = eq.key(self.cfg.eq) .. (boost > 1 and "|boost" or "")
         if key ~= eqKey then
             eqKey = key
-            eqProc = eq.new(self.cfg.eq, info.channels, audio.RATE)
+            eqProc = eq.new(self.cfg.eq, info.channels, audio.RATE, boost)
         end
-        if eqProc then data = eqProc:process(data) end
+        if eqProc then
+            eqProc:setGain(boost)
+            data = eqProc:process(data)
+            self.limiting = eqProc.limited > 0
+        else
+            self.limiting = false
+        end
         self:send(data, info.channels)
         self.sent = self.sent + #data / frameBytes
     end
