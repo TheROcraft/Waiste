@@ -104,7 +104,7 @@ Auf einen Speaker auf dem Bildschirm tippen = Testton.
 
 Wie die Kanäle verteilt werden: Eine Stereo-Datei spielt vorne links/rechts; der Center bekommt eine
 Mischung aus beiden (−3 dB), der Subwoofer den Bass. Hinten/Seite bekommen mit *Stereo-Upmix: Raum* nur den
-Raumanteil (L−R), damit der Ton vorne bleibt; *Kopie* spielt dort dasselbe wie vorne, *Aus* lässt sie still.
+Raumanteil (L−R, links und rechts gleich gepolt), damit der Ton vorne bleibt; *Kopie* spielt dort dasselbe wie vorne, *Aus* lässt sie still.
 Bei *Raum* und *Kopie* spielen hinten/Seite 15 ms später – wie bei echten Surround-Decodern: der Ton bleibt
 klar vorne und verschmiert nicht.
 
@@ -113,8 +113,13 @@ klar vorne und verschmiert nicht.
   *Musik* aus (belegt einen der ~8 Audio-Streams).
 - *Richtungsabhängiger Ton* (Directional Audio) mit Kopfhörern ausprobieren – an und aus vergleichen.
 - Server-Admin: in `serverconfig/ccinfra-server.toml` (Welt-Ordner) unter `[advancedSpeaker]`
-  `bitrate = 96000` auf `128000`–`192000` erhöhen (Standard 96 kbit/s pro Speaker).
+  `bitrate = 96000` auf `192000`–`256000` erhöhen (Standard 96 kbit/s pro Speaker, Maximum 256000).
 - Hörer nicht direkt neben einen Speaker stellen; 2–3 Blöcke Abstand zu allen klingt gleichmäßiger.
+- Manche Stereo→7.1-Umwandlungen machen hinten rechts zum exakten Gegenteil von hinten links. Die
+  beiden Speaker löschen sich dann beim Hörer teilweise aus (klingt hohl, „wie niedrige Bitrate“).
+  Die App erkennt das und korrigiert es automatisch (Meldung „Hinten gegenphasig … korrigiert“).
+- Übersteuerte Dateien (Spitzen bei 100 %) klingen verzerrt – beim Umwandeln etwas leiser machen,
+  z.B. `ffmpeg -i in.wav -af volume=-3dB …`.
 5.1- und 7.1-Dateien werden kanalgenau verteilt. *Abstand ausgleichen* macht nahe Speaker leiser,
 damit alle gleich laut beim Hörer ankommen.
 

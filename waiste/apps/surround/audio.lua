@@ -81,8 +81,54 @@ function audio.route(channel, count, upmix)
     -- weiter vorne (Präzedenz-Effekt, machen echte Surround-Decoder genauso), statt dass vorne und hinten
     -- gleichzeitig dasselbe spielen und es verschmiert klingt.
     if upmix == "copy" then return { { idx[side], 0.7 }, delay = true } end
-    if upmix == "ambient" then return { { idx[side], 0.5 }, { idx[other], -0.5 }, delay = true } end
+    -- Raumanteil (L-R) links UND rechts mit derselben Polarität (wie Dolby Surround). Mit R-L auf der
+    -- rechten Seite würden sich die Speaker beim Hörer gegenseitig auslöschen (hohl, wässrig).
+    if upmix == "ambient" then return { { idx.left, 0.5 }, { idx.right, -0.5 }, delay = true } end
     return nil
+end
+
+--- Links/rechts-Paare hinten und an der Seite (Kanalnummern), z.B. { {5, 6}, {7, 8} } bei 7.1.
+function audio.mirrorPairs(count)
+    local layout = audio.layouts[count]
+    local idx = {}
+    for i, name in ipairs(layout or {}) do idx[name] = i end
+    local pairs_ = {}
+    for _, kind in ipairs({ "rear", "side" }) do
+        local l, r = idx[kind .. "_left"], idx[kind .. "_right"]
+        if l and r then pairs_[#pairs_ + 1] = { l, r } end
+    end
+    return pairs_
+end
+
+--- Sind Kanalpaare gegenphasig gespiegelt (rechts = -links)?
+-- Das machen manche Stereo->Surround-Umwandlungen. Zwei Speaker, die dasselbe mit umgekehrter
+-- Polarität spielen, löschen sich beim Hörer teilweise aus: klingt hohl, wässrig, "wie niedrige Bitrate".
+-- @return pro Paar true (gespiegelt), false (normal) oder nil (zu leise, um es zu sagen)
+function audio.checkMirror(pcm, count, pairs_, step)
+    step = step or 16
+    local frameBytes = 2 * count
+    local frames = math.floor(#pcm / frameBytes)
+    local unpack = string.unpack
+    local out = {}
+    for i, p in ipairs(pairs_) do
+        local offL, offR = (p[1] - 1) * 2 + 1, (p[2] - 1) * 2 + 1
+        local sum, diff, n = 0, 0, 0
+        for f = 0, frames - 1, step do
+            local base = f * frameBytes
+            local a = unpack("<h", pcm, base + offL)
+            local b = unpack("<h", pcm, base + offR)
+            local s, d = a + b, a - b
+            sum = sum + (s < 0 and -s or s)
+            diff = diff + (d < 0 and -d or d)
+            n = n + 1
+        end
+        if n == 0 or diff / n < 60 then
+            out[i] = nil
+        else
+            out[i] = sum < diff * 0.02
+        end
+    end
+    return out
 end
 
 local formats = {}

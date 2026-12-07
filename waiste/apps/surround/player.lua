@@ -233,8 +233,15 @@ function Player:send(data, count)
     self.primed = self.primed or {}
     local mixes = {}
     local pending = {}
+    local mirror = self.mirror and next(self.mirror) and self.mirror
     for _, r in ipairs(self.routes) do
         local weights = audio.route(r.channel, count, upmix)
+        if weights and mirror then
+            -- Gegenphasig gespiegeltes Paar: rechts spielt den linken Kanal (= rechts mit richtiger Polarität)
+            local fixed = { delay = weights.delay }
+            for i, w in ipairs(weights) do fixed[i] = { mirror[w[1]] or w[1], w[2] } end
+            weights = fixed
+        end
         local vol = master * math.max(0, math.min(1, r.group.volume or 1)) * (r.gain or 1)
         if r.mode == "low" then vol = vol * subGain end
         local sp = r.speaker
@@ -349,6 +356,9 @@ function Player:playTrack(track, startPos)
     -- so viele Frames aus der Datei lesen, dass nach dem Umrechnen höchstens chunkFrames herauskommen
     local readFrames = math.max(1, math.floor((chunkFrames - 2) * info.rate / audio.RATE))
     local eqKey, eqProc = nil, nil
+    -- Gegenphasige Paare hinten/Seite erkennen (nur bis es entschieden ist, kostet dann nichts mehr)
+    self.mirror = {}
+    local mirrorPending = info.channels >= 4 and audio.mirrorPairs(info.channels) or {}
     while true do
         -- Nach einem Aussetzer einmal richtig puffern statt ständig kurz zu stocken
         if self.needRebuffer and src.prebuffer then
@@ -361,6 +371,20 @@ function Player:playTrack(track, startPos)
         if conv then
             data = conv:process(data)
             if #data < outFrameBytes then data = nil end
+        end
+        if data and #mirrorPending > 0 then
+            local res = audio.checkMirror(data, info.channels, mirrorPending)
+            local open, found = {}, false
+            for i, p in ipairs(mirrorPending) do
+                if res[i] == true then
+                    self.mirror[p[2]] = p[1]
+                    found = true
+                elseif res[i] == nil then
+                    open[#open + 1] = p
+                end
+            end
+            mirrorPending = open
+            if found then self:message("Hinten gegenphasig abgemischt - korrigiert", colors.lime) end
         end
         if data then
         -- Equalizer + Verstärkung über 100% mit Limiter (nur wenn nötig; Änderungen gelten ab dem nächsten Block)
