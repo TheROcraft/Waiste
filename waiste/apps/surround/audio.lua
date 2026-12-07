@@ -434,14 +434,29 @@ function HttpSource:endPos()
     return math.min(self.limit, self.size or math.huge)
 end
 
--- CC bricht Anfragen sonst nach 30 s ab - bei langsamer Leitung zu knapp für ein großes Stück
-local TIMEOUT = 120
+-- CC bricht Anfragen sonst nach 30 s ab - bei langsamer Leitung zu knapp. 60 s ist das Maximum,
+-- das CC erlaubt (mehr ist ein Fehler).
+local TIMEOUT = 60
+
+--- http.request, das auch mit CC-Versionen klappt, die `timeout` nicht kennen oder anders begrenzen.
+local timeoutOk = true
+local function request(opts)
+    if not timeoutOk then opts.timeout = nil end
+    local okc, ok, err = pcall(http.request, opts)
+    if not okc and opts.timeout then
+        timeoutOk = false
+        opts.timeout = nil
+        okc, ok, err = pcall(http.request, opts)
+    end
+    if not okc then return false, ok end
+    return ok, err
+end
 
 function HttpSource:issue(from, to, tries)
     local base = self.base
     local sep = base:find("?", 1, true) and "&" or "?"
     local rurl = ("%s%swr=%d-%d"):format(base, sep, self.gen, from)
-    local ok, err = http.request {
+    local ok, err = request {
         url = rurl, binary = true, timeout = TIMEOUT,
         headers = { Range = ("bytes=%d-%d"):format(from, to) },
     }
@@ -602,7 +617,7 @@ end
 function HttpSource:resolve()
     if not self.url:find("^https://github%.com/[^/]+/[^/]+/releases/download/") then return end
     local rurl = self.url .. (self.url:find("?", 1, true) and "&" or "?") .. "wr=0-0"
-    local ok = http.request { url = rurl, binary = true, redirect = false, timeout = 30,
+    local ok = request { url = rurl, binary = true, redirect = false, timeout = 30,
         headers = { Range = "bytes=0-0" } }
     if not ok then return end
     local deadline = os.startTimer(30)
