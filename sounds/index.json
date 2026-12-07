@@ -1,6 +1,15 @@
 {
   "sounds": [
     {
+      "file": "die-Forele_dr-layy.wav",
+      "name": "die-Forele_dr-layy",
+      "size": 21048206,
+      "channels": 2,
+      "rate": 48000,
+      "bits": 16,
+      "duration": 109.63
+    },
+    {
       "file": "Surround_7.1_Sphere_Trailer_Dolby.wav",
       "name": "Surround_7.1_Sphere_Trailer_Dolby",
       "size": 6509098,
