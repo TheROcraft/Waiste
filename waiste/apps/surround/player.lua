@@ -424,7 +424,8 @@ function Player:playLoop(startPos)
             if err == INTERRUPT then error(INTERRUPT, 0) end
             failures = failures + 1
             self.err = tostring(err)
-            self:message(track.name .. ": " .. tostring(err), colors.red)
+            -- Grund zuerst: die Leiste ist schmal und schneidet hinten ab
+            self:message(tostring(err) .. " - " .. track.name, colors.red)
             if failures >= #self.queue then
                 self.status = "stopped"
                 self:notify()

@@ -71,10 +71,27 @@ local G = {} -- Geometrie des Raum-Rasters (wird beim Zeichnen berechnet)
 
 local function redraw() os.queueEvent("waiste_redraw") end
 
+local LOG = "/waiste/data/surround.log"
+
+--- Fehler mit Uhrzeit in eine Datei schreiben (die Leiste unten schneidet lange Meldungen ab).
+-- Ansehen am Computer: edit /waiste/data/surround.log
+local function logError(text)
+    pcall(function()
+        if fs.exists(LOG) and fs.getSize(LOG) > 16 * 1024 then fs.delete(LOG) end
+        local h = fs.open(LOG, "a")
+        if not h then return end
+        local stamp = os.date and os.date("!%Y-%m-%d %H:%M:%S") or tostring(os.clock())
+        h.writeLine(stamp .. "  " .. text)
+        h.close()
+    end)
+end
+
 local function toast(text, color)
     S.toast = text
     S.toastColor = color or colors.white
-    S.toastUntil = os.clock() + 4
+    -- Fehler länger stehen lassen
+    S.toastUntil = os.clock() + (color == colors.red and 12 or 4)
+    if color == colors.red then logError(text) end
     redraw()
 end
 player.onMessage = toast

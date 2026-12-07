@@ -87,6 +87,9 @@ bei 7.1 achtmal so viel wie bei Mono. Der EQ-Tab zeigt die **Last** an. Wird es 
 pausiert die App den EQ für diesen Track automatisch, statt dass Ton, Bildschirm und Bedienung hängen.
 Tipp: für mehr Bass lieber den *Sub-Pegel* hochdrehen – das rechnet die Mod selbst, kostet nichts.
 
+**Fehler:** Die Leiste unten zeigt Fehler nur gekürzt. Die vollständige Meldung steht in
+`/waiste/data/surround.log` (am Computer: `edit /waiste/data/surround.log`).
+
 **Streaming:** Dateien aus dem Repo/Releases werden in Stücken geladen, bis zu 4 parallel und ~15 s im
 Voraus. Vor dem Start wird kurz gepuffert; nach einem Aussetzer einmal richtig. Die Meldung zeigt dann
 die gemessene Download-Geschwindigkeit (7.1 braucht ~750 KB/s, 5.1 ~560 KB/s, Stereo ~190 KB/s).

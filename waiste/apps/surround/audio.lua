@@ -389,8 +389,9 @@ function audio.httpSource(url, wait)
     if not http then return nil, "HTTP ist auf diesem Server deaktiviert" end
     local self = setmetatable({
         url = url, wait = wait, gen = 0,
+        base = url, -- wohin die Anfragen gehen (bei Releases direkt zum Datei-Server, siehe resolve)
         chunk = 1024 * 1024, maxInFlight = 4, ahead = 8 * 1024 * 1024,
-        limit = math.huge, retries = 4,
+        limit = math.huge, retries = 6, waiting = {},
         bytes = 0, busy = 0, busySince = nil,
     }, HttpSource)
     self:reset(0)
@@ -401,6 +402,7 @@ end
 function HttpSource:reset(offset)
     self.gen = self.gen + 1
     self.reqs = {}
+    self.waiting = {} -- Wiederholungen, die auf ihren Timer warten
     self.inflight = 0
     self.ready = {}
     self.pieces, self.head, self.tail, self.avail = {}, 1, 0, 0
@@ -432,11 +434,15 @@ function HttpSource:endPos()
     return math.min(self.limit, self.size or math.huge)
 end
 
+-- CC bricht Anfragen sonst nach 30 s ab - bei langsamer Leitung zu knapp für ein großes Stück
+local TIMEOUT = 120
+
 function HttpSource:issue(from, to, tries)
-    local sep = self.url:find("?", 1, true) and "&" or "?"
-    local rurl = ("%s%swr=%d-%d"):format(self.url, sep, self.gen, from)
+    local base = self.base
+    local sep = base:find("?", 1, true) and "&" or "?"
+    local rurl = ("%s%swr=%d-%d"):format(base, sep, self.gen, from)
     local ok, err = http.request {
-        url = rurl, binary = true,
+        url = rurl, binary = true, timeout = TIMEOUT,
         headers = { Range = ("bytes=%d-%d"):format(from, to) },
     }
     if ok == false then
@@ -500,9 +506,18 @@ end
 
 --- Verarbeitet http_success / http_failure für unsere Anfragen.
 function HttpSource:poll(ev)
+    if ev[1] == "timer" then
+        local r = self.waiting[ev[2]]
+        if r then
+            self.waiting[ev[2]] = nil
+            if not self:issue(r.from, r.to, r.tries) then self:later(r, 1) end
+        end
+        return
+    end
     if ev[1] ~= "http_success" and ev[1] ~= "http_failure" then return end
     local url = ev[2]
-    if type(url) ~= "string" or url:sub(1, #self.url) ~= self.url then return end
+    -- Nur unsere Anfragen tragen "wr=" (Generation-Start) - Antworten alter Generationen werden geschlossen
+    if type(url) ~= "string" or not url:find("[?&]wr=%d+%-%d+$") then return end
     local r = self.reqs[url]
     local handle = ev[1] == "http_success" and ev[3] or ev[4]
     if not r then
@@ -532,7 +547,8 @@ function HttpSource:poll(ev)
             local got = r.from + #body
             if #body > 0 and got <= r.to and got < self:endPos() then
                 self.ready[got] = nil
-                if not self:issue(got, r.to, r.tries) then self.err = "Download fehlgeschlagen" end
+                local rest = { from = got, to = r.to, tries = r.tries }
+                if not self:issue(got, r.to, r.tries) then self:later(rest, 1) end
             end
             self:assemble()
         else
@@ -554,19 +570,58 @@ function HttpSource:poll(ev)
             self.ready[r.from] = ""
             self:assemble()
         else
+            -- Direkter Link zum Datei-Server abgelaufen (403/404): wieder über github.com gehen
+            if self.base ~= self.url and (code == 403 or code == 404 or code == 400) then
+                self.base = self.url
+                self.direct = nil
+            end
             self:retry(r, tostring(ev[3]) .. (code and (" (" .. code .. ")") or ""))
         end
     end
 end
 
---- Kurze Netzprobleme: Stück nochmal anfragen, erst nach mehreren Fehlschlägen aufgeben.
+--- Stück nach `seconds` Sekunden nochmal anfragen.
+function HttpSource:later(r, seconds)
+    self.waiting[os.startTimer(seconds)] = r
+end
+
+--- Netzprobleme (Zeitüberschreitung, GitHub kurz überlastet, 429/5xx): mit wachsender Pause
+-- (1, 2, 4, 8 ... s) nochmal anfragen, erst nach mehreren Fehlschlägen aufgeben.
 function HttpSource:retry(r, why)
-    if r.tries + 1 > self.retries then
-        self.err = "Download fehlgeschlagen: " .. why
+    r.tries = r.tries + 1
+    self.lastProblem = why
+    if r.tries > self.retries then
+        self.err = "Download: " .. why
         return
     end
-    if not self:issue(r.from, r.to, r.tries + 1) then
-        self.err = "Download fehlgeschlagen: " .. why
+    self:later({ from = r.from, to = r.to, tries = r.tries }, math.min(16, 2 ^ (r.tries - 1)))
+end
+
+--- GitHub-Release-Links leiten auf einen Datei-Server weiter (Link gilt ca. eine Stunde).
+-- Den einmal nachschlagen und direkt dort laden: halb so viele Anfragen, keine Last auf github.com.
+function HttpSource:resolve()
+    if not self.url:find("^https://github%.com/[^/]+/[^/]+/releases/download/") then return end
+    local rurl = self.url .. (self.url:find("?", 1, true) and "&" or "?") .. "wr=0-0"
+    local ok = http.request { url = rurl, binary = true, redirect = false, timeout = 30,
+        headers = { Range = "bytes=0-0" } }
+    if not ok then return end
+    local deadline = os.startTimer(30)
+    while true do
+        local ev = table.pack(os.pullEvent())
+        if (ev[1] == "http_success" or ev[1] == "http_failure") and ev[2] == rurl then
+            local h = ev[1] == "http_success" and ev[3] or ev[4]
+            if type(h) == "table" then
+                local code = h.getResponseCode and h.getResponseCode()
+                local loc = lowerHeaders(h).location
+                h.close()
+                if code and code >= 300 and code < 400 and type(loc) == "string" and loc:find("^https://") then
+                    self.base, self.direct = loc, loc
+                end
+            end
+            return
+        elseif ev[1] == "timer" and ev[2] == deadline then
+            return
+        end
     end
 end
 
@@ -580,8 +635,10 @@ end
 
 --- Holt die ersten Bytes (WAV-Kopf). Gibt sie zurück, ohne die Leseposition zu ändern.
 function HttpSource:header()
+    if not self.lfs and self.base == self.url then self:resolve() end
     self:reset(0)
-    self:issue(0, audio.HEADER_BYTES - 1)
+    -- Beim Kopf nicht so lange warten: nur 3 Wiederholungen (ca. 7 s)
+    self:issue(0, audio.HEADER_BYTES - 1, self.retries - 3)
     self.nextFetch = audio.HEADER_BYTES
     waitFor(self, function() return self.avail > 0 or self:finished() end)
     local body = table.concat(self.pieces, "", self.head, self.tail)
@@ -589,7 +646,7 @@ function HttpSource:header()
     if body:sub(1, 30):find("version https://git-lfs", 1, true) and not self.lfs then
         local media = self.url:gsub("^https://raw%.githubusercontent%.com/", "https://media.githubusercontent.com/media/")
         if media ~= self.url then
-            self.url = media
+            self.url, self.base = media, media
             self.lfs = true
             return self:header()
         end
