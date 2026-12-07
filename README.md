@@ -62,6 +62,9 @@ Updates benutzt.
 - Zeigt alle WAV-Dateien aus dem Ordner [`sounds/`](sounds/) dieses Repos, aus den **GitHub-Releases**
   des Repos (für große Dateien bis 2 GB, siehe [sounds/README.md](sounds/README.md)), lokale Dateien
   (`/sounds/*.wav`, Disketten) und eigene URLs (`+URL`).
+- Die Liste kommt aus `sounds/index.json` (hält eine GitHub Action aktuell) – ohne GitHub-API-Limit.
+  **Neu** fragt zusätzlich die GitHub-API nach ganz frischen Uploads (max. 60 Anfragen/Stunde pro
+  Server-IP).
 - Klick = abspielen, `+` = an die Warteschlange hängen, Rechtsklick = Menü.
 - Unten: zurück, Play/Pause, vor, Stop, Fortschritt (anklicken = spulen), Lautstärke.
   Leertaste = Play/Pause.
@@ -114,7 +117,8 @@ damit alle gleich laut beim Hörer ankommen.
 
 ## Sounds hochladen
 
-Siehe [`sounds/README.md`](sounds/README.md). Kurz: **WAV, 48000 Hz, 16 Bit**. Umwandeln mit
+Siehe [`sounds/README.md`](sounds/README.md). Kurz: **WAV**, am besten 48000 Hz / 16 Bit. Andere
+WAVs (44,1 kHz, 24 Bit, Float, Mono, Stereo …) rechnet die App beim Abspielen um. Umwandeln mit
 
 ```
 tools/convert.sh mein-song.mp3

@@ -697,7 +697,7 @@ local function drawSoundsTab()
     -- Bibliothek
     screen:fill(1, 2, LW, 1, colors.gray)
     screen:text(1, 2, " Sounds", colors.yellow, colors.gray)
-    screen:button(LW - 11, 2, "Neu", { onClick = function() job("library") end, bg = colors.gray })
+    screen:button(LW - 11, 2, "Neu", { onClick = function() job("library_api") end, bg = colors.gray })
     screen:button(LW - 5, 2, "+URL", { onClick = addUrl, bg = colors.blue })
 
     local top, rows = 3, H - 6
@@ -1220,11 +1220,12 @@ local function worker()
     while true do
         if #S.jobs == 0 then os.pullEvent("waiste_job") end
         local name = table.remove(S.jobs, 1)
-        if name == "library" then
+        if name == "library" or name == "library_api" then
             S.libStatus = "Lade Sounds..."
             redraw()
             local st = updater.loadState()
-            local ok, tracks, status = pcall(library.load, st.repo, st.branch, cfg.custom)
+            local ok, tracks, status = pcall(library.load, st.repo, st.branch, cfg.custom,
+                { api = name == "library_api" })
             if ok then
                 S.tracks, S.libStatus = tracks, status
             else

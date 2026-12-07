@@ -18,12 +18,27 @@ local function isWav(name)
     return name:lower():sub(-4) == ".wav"
 end
 
+library.CACHE = "/waiste/data/library_cache.json"
+
+--- GET-Anfrage. Bei Fehlern: nil, Meldung, Minuten bis das GitHub-API-Limit wieder frei ist (falls erreicht).
 local function get(url, headers)
     if not http then return nil, "HTTP deaktiviert" end
     local h, err, eh = http.get { url = url, headers = headers }
     if not h then
-        if eh then eh.close() end
-        return nil, err
+        local limitMin
+        if eh then
+            local code = eh.getResponseCode and eh.getResponseCode()
+            local hd = {}
+            for k, v in pairs(eh.getResponseHeaders and eh.getResponseHeaders() or {}) do hd[k:lower()] = v end
+            if (code == 403 or code == 429) and hd["x-ratelimit-remaining"] == "0" then
+                local reset = tonumber(hd["x-ratelimit-reset"])
+                local nowS = os.epoch and os.epoch("utc") / 1000 or 0
+                limitMin = reset and math.max(1, math.ceil((reset - nowS) / 60)) or 60
+                err = "GitHub-API-Limit erreicht"
+            end
+            eh.close()
+        end
+        return nil, err, limitMin
     end
     local body = h.readAll()
     h.close()
@@ -32,9 +47,9 @@ end
 
 --- Sounds im Repo über die GitHub-API (aktuell, aber max. 60 Anfragen/Stunde pro Server-IP).
 local function fromApi(repo, branch)
-    local body, err = get(("https://api.github.com/repos/%s/contents/%s?ref=%s"):format(repo, library.FOLDER, branch),
+    local body, err, limit = get(("https://api.github.com/repos/%s/contents/%s?ref=%s"):format(repo, library.FOLDER, branch),
         { Accept = "application/vnd.github+json" })
-    if not body then return nil, err end
+    if not body then return nil, err, limit end
     local ok, list = pcall(textutils.unserializeJSON, body)
     if not ok or type(list) ~= "table" then return nil, "Antwort der GitHub-API unlesbar" end
     local tracks = {}
@@ -53,9 +68,9 @@ end
 -- (im Browser 25 MB), an einem Release bis 2 GB. Gestreamt wird in Stücken (Range), CC folgt der
 -- Weiterleitung von github.com zum Download-Server und schickt den Range-Header mit.
 local function fromReleases(repo)
-    local body, err = get(("https://api.github.com/repos/%s/releases?per_page=20"):format(repo),
+    local body, err, limit = get(("https://api.github.com/repos/%s/releases?per_page=20"):format(repo),
         { Accept = "application/vnd.github+json" })
-    if not body then return nil, err end
+    if not body then return nil, err, limit end
     local ok, list = pcall(textutils.unserializeJSON, body)
     if not ok or type(list) ~= "table" then return nil, "Releases unlesbar" end
     local tracks, seen = {}, {}
@@ -84,11 +99,14 @@ local function fromIndex(repo, branch)
     if not ok or type(data) ~= "table" or type(data.sounds) ~= "table" then return nil, "index.json unlesbar" end
     local tracks = {}
     for _, s in ipairs(data.sounds) do
-        tracks[#tracks + 1] = {
-            name = s.name or stripExt(s.file), file = s.file, size = s.size, source = "repo",
-            duration = s.duration, channels = s.channels, problem = s.problem,
-            url = ("https://raw.githubusercontent.com/%s/%s/%s/%s"):format(repo, branch, library.FOLDER, library.encodePath(s.file)),
-        }
+        if type(s) == "table" and type(s.file) == "string" then
+            tracks[#tracks + 1] = {
+                name = s.name or stripExt(s.file), file = s.file, size = s.size,
+                source = s.url and "release" or "repo",
+                duration = s.duration, channels = s.channels, problem = s.problem,
+                url = s.url or ("https://raw.githubusercontent.com/%s/%s/%s/%s"):format(repo, branch, library.FOLDER, library.encodePath(s.file)),
+            }
+        end
     end
     return tracks
 end
@@ -109,48 +127,117 @@ local function fromDisk()
     return tracks
 end
 
+local function readCache()
+    if not fs.exists(library.CACHE) then return nil end
+    local h = fs.open(library.CACHE, "r")
+    if not h then return nil end
+    local ok, data = pcall(textutils.unserializeJSON, h.readAll())
+    h.close()
+    if ok and type(data) == "table" and type(data.tracks) == "table" then return data end
+    return nil
+end
+
+local function writeCache(repo, branch, tracks)
+    local list = {}
+    for _, t in ipairs(tracks) do
+        list[#list + 1] = { name = t.name, file = t.file, size = t.size, source = t.source, url = t.url,
+            duration = t.duration, channels = t.channels, problem = t.problem }
+    end
+    if not fs.exists("/waiste/data") then fs.makeDir("/waiste/data") end
+    local h = fs.open(library.CACHE, "w")
+    if h then
+        h.write(textutils.serializeJSON({ repo = repo, branch = branch, tracks = list }))
+        h.close()
+    end
+end
+
 --- Lädt alle Sounds.
+-- Grundlage ist sounds/index.json (über raw.githubusercontent.com, ohne Limit), die eine GitHub Action
+-- pflegt – auch für die Dateien an Releases. Die GitHub-API (60 Anfragen/Stunde pro Server-IP, die
+-- sich oft viele Server teilen) wird nur mit `opts.api` gefragt (Knopf "Neu"), um ganz frische Uploads
+-- zu finden. Was die API zuletzt geliefert hat, wird lokal gespeichert.
 -- @param repo "Owner/Repo"
 -- @param branch Branch
 -- @param custom Liste { name, url } aus den Einstellungen
+-- @param opts { api = true } um auch die GitHub-API zu fragen
 -- @return Liste von Tracks, Statusmeldung
-function library.load(repo, branch, custom)
+function library.load(repo, branch, custom, opts)
+    opts = opts or {}
     local tracks = {}
     local notes = {}
 
-    local repoTracks, apiErr = fromApi(repo, branch)
-    local index = fromIndex(repo, branch)
-    if not repoTracks then
-        repoTracks = index
-        if repoTracks then
-            notes[#notes + 1] = "GitHub-API nicht erreichbar, nutze index.json"
+    -- Alles, was wir über Repo und Releases wissen, nach Datei zusammenführen
+    local byKey, order = {}, {}
+    local function add(t, override)
+        local k = (t.source == "release" and "r:" or "s:") .. (t.file or t.name)
+        local old = byKey[k]
+        if not old then
+            byKey[k] = t
+            order[#order + 1] = k
         else
-            notes[#notes + 1] = "Repo-Sounds nicht ladbar: " .. tostring(apiErr)
+            for field, v in pairs(t) do
+                if override or old[field] == nil then old[field] = v end
+            end
+            -- Metadaten aus index.json gelten nur, wenn die Größe noch passt
+            if override and old.size ~= t.size then old.duration, old.channels, old.problem = nil, nil, nil end
         end
-    elseif index then
-        local meta = {}
-        for _, t in ipairs(index) do meta[t.file] = t end
-        for _, t in ipairs(repoTracks) do
-            local m = meta[t.file]
-            if m and m.size == t.size then
-                t.duration, t.channels, t.problem = m.duration, m.channels, m.problem
+    end
+
+    local index, indexErr = fromIndex(repo, branch)
+    for _, t in ipairs(index or {}) do add(t) end
+
+    local cache = readCache()
+    if cache and cache.repo == repo and cache.branch == branch then
+        for _, t in ipairs(cache.tracks) do add(t) end
+    end
+
+    -- Die API nur auf Wunsch ("Neu") fragen - oder wenn es weder index.json noch Cache gibt
+    if opts.api or (not index and #order == 0) then
+        local api, apiErr, limit = fromApi(repo, branch)
+        local rel, relErr, limit2 = nil, nil, nil
+        if api then rel, relErr, limit2 = fromReleases(repo) end
+        limit = limit or limit2
+        if api then
+            for _, t in ipairs(api) do add(t, true) end
+            for _, t in ipairs(rel or {}) do add(t, true) end
+            if rel then
+                -- Nur was die API wirklich gemeldet hat, ist aktuell: Gelöschtes fällt aus der Liste
+                local fresh = {}
+                for _, t in ipairs(api) do fresh["s:" .. t.file] = true end
+                for _, t in ipairs(rel) do fresh["r:" .. t.file] = true end
+                local kept = {}
+                for _, k in ipairs(order) do
+                    if fresh[k] then kept[#kept + 1] = k else byKey[k] = nil end
+                end
+                order = kept
+                local list = {}
+                for _, k in ipairs(order) do list[#list + 1] = byKey[k] end
+                writeCache(repo, branch, list)
             end
         end
+        if limit then
+            notes[#notes + 1] = ("GitHub-Limit: neue Uploads erst in ~%d Min"):format(limit)
+        elseif not api or not rel then
+            notes[#notes + 1] = "GitHub-API: " .. tostring(apiErr or relErr)
+        end
     end
-    repoTracks = repoTracks or {}
-    table.sort(repoTracks, function(a, b) return a.name:lower() < b.name:lower() end)
-    for _, t in ipairs(repoTracks) do tracks[#tracks + 1] = t end
+    if not index and #order == 0 then
+        notes[#notes + 1] = "Repo-Sounds nicht ladbar: " .. tostring(indexErr)
+    end
 
-    local released, relErr = fromReleases(repo)
-    if released then
-        table.sort(released, function(a, b) return a.name:lower() < b.name:lower() end)
-        for _, t in ipairs(released) do tracks[#tracks + 1] = t end
-    elseif repoTracks[1] == nil then
-        notes[#notes + 1] = "Releases nicht ladbar: " .. tostring(relErr)
+    local repoTracks, released = {}, {}
+    for _, k in ipairs(order) do
+        local t = byKey[k]
+        if t.source == "release" then released[#released + 1] = t else repoTracks[#repoTracks + 1] = t end
     end
+    local function byName(a, b) return a.name:lower() < b.name:lower() end
+    table.sort(repoTracks, byName)
+    table.sort(released, byName)
+    for _, t in ipairs(repoTracks) do tracks[#tracks + 1] = t end
+    for _, t in ipairs(released) do tracks[#tracks + 1] = t end
 
     local disk = fromDisk()
-    table.sort(disk, function(a, b) return a.name:lower() < b.name:lower() end)
+    table.sort(disk, byName)
     for _, t in ipairs(disk) do tracks[#tracks + 1] = t end
 
     for i, c in ipairs(custom or {}) do

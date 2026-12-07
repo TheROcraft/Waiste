@@ -1,6 +1,7 @@
 --- Audio-Hilfen: WAV-Header lesen, Kanäle zuordnen, Kanäle mischen und Dateien/URLs streamen.
 --
--- Unterstützt: WAV, 48000 Hz, 16 Bit PCM, 1-8 Kanäle.
+-- Unterstützt: WAV mit 1-8 Kanälen. Die Speaker brauchen 48000 Hz / 16 Bit; andere Abtastraten
+-- (z.B. 44100 Hz) und Formate (8/24/32 Bit, Float) werden beim Abspielen umgerechnet.
 -- Große Dateien werden per HTTP-Range-Anfragen in Stücken geladen, damit auch lange Songs gehen.
 
 local audio = {}
@@ -192,6 +193,10 @@ function audio.parseWav(header, totalSize)
             local format, channels, rate = string.unpack("<I2I2I4", header, pos + 8)
             info.format, info.channels, info.rate = format, channels, rate
             info.bits = string.unpack("<I2", header, pos + 8 + 14)
+            -- WAVE_FORMAT_EXTENSIBLE: das eigentliche Format steht im Subformat-GUID
+            if format == 0xFFFE and size >= 40 and pos + 8 + 25 <= #header then
+                info.format = string.unpack("<I2", header, pos + 8 + 24)
+            end
         elseif id == "data" then
             info.dataOffset = pos + 7
             info.dataBytes = size
@@ -201,20 +206,129 @@ function audio.parseWav(header, totalSize)
     end
     if not info.channels then return nil, "WAV ohne Format-Angabe" end
     if not info.dataOffset then return nil, "WAV-Kopf zu groß oder ohne Daten" end
-    if info.format ~= 1 and info.format ~= 0xFFFE then return nil, "WAV muss unkomprimiert (PCM) sein" end
-    if info.rate ~= audio.RATE then
-        return nil, ("WAV hat %d Hz, braucht 48000 Hz (tools/convert.sh)"):format(info.rate)
+    if info.format == 3 then
+        info.float = true
+        if info.bits ~= 32 and info.bits ~= 64 then return nil, ("Float-WAV mit %d Bit nicht unterstützt"):format(info.bits) end
+    elseif info.format == 1 then
+        if info.bits ~= 8 and info.bits ~= 16 and info.bits ~= 24 and info.bits ~= 32 then
+            return nil, ("WAV mit %d Bit nicht unterstützt"):format(info.bits)
+        end
+    else
+        return nil, "WAV ist komprimiert - bitte als PCM speichern (tools/convert.sh)"
     end
-    if info.bits ~= 16 then return nil, ("WAV hat %d Bit, braucht 16 Bit"):format(info.bits) end
+    if info.rate < 4000 or info.rate > 384000 then return nil, ("Abtastrate %d Hz?"):format(info.rate) end
     if not audio.layouts[info.channels] then return nil, info.channels .. " Kanäle werden nicht unterstützt" end
     -- Streams ohne Längenangabe (0 oder 0xFFFFFFFF) laufen bis zum Dateiende
     if totalSize and (info.dataBytes == 0 or info.dataBytes == 0xFFFFFFFF or info.dataOffset + info.dataBytes > totalSize) then
         info.dataBytes = totalSize - info.dataOffset
     end
-    info.frameBytes = 2 * info.channels
+    info.frameBytes = info.bits / 8 * info.channels
     info.frames = info.dataBytes and math.floor(info.dataBytes / info.frameBytes)
-    info.duration = info.frames and info.frames / audio.RATE
+    info.duration = info.frames and info.frames / info.rate
+    info.native = info.rate == audio.RATE and info.bits == 16 and not info.float
     return info
+end
+
+------------------------------------------------------------------------------------------------
+-- Umrechnen in das Format der Speaker (48000 Hz, 16 Bit)
+------------------------------------------------------------------------------------------------
+
+local Converter = {}
+Converter.__index = Converter
+
+local DECODE = {
+    -- Format-Zeichen, Faktor auf 16-Bit-Skala, Verschiebung (8 Bit ist vorzeichenlos)
+    [8] = { "B", 256, -128 }, [16] = { "h", 1, 0 }, [24] = { "i3", 1 / 256, 0 }, [32] = { "i4", 1 / 65536, 0 },
+}
+local DECODE_FLOAT = { [32] = { "f", 32767, 0 }, [64] = { "d", 32767, 0 } }
+
+--- Erzeugt einen Umrechner für das Format in `info` (aus parseWav), oder nil, wenn nichts zu tun ist.
+-- Abtastrate: lineare Interpolation (läuft über Blockgrenzen weiter, keine Knackser).
+function audio.converter(info)
+    if info.native then return nil end
+    local d = (info.float and DECODE_FLOAT or DECODE)[info.bits]
+    return setmetatable({
+        c = info.channels, code = d[1], scale = d[2], shift = d[3], bytes = info.bits / 8,
+        step = info.rate / audio.RATE, resample = info.rate ~= audio.RATE, t = 0, prev = nil,
+        fmts = {},
+    }, Converter)
+end
+
+function Converter:fmt(n)
+    local f = self.fmts[n]
+    if not f then
+        f = "<" .. self.code:rep(n)
+        self.fmts[n] = f
+    end
+    return f
+end
+
+--- Wandelt verschachtelte Frames im Quellformat in 16-Bit-Frames mit 48000 Hz um.
+function Converter:process(raw)
+    local c = self.c
+    local n = math.floor(#raw / (c * self.bytes))
+    local total = n * c
+    local scale, shift = self.scale, self.shift
+    local vals = {}
+    local pos, i = 1, 0
+    local per = math.max(c, math.floor(480 / c) * c)
+    while i < total do
+        local k = math.min(per, total - i)
+        local part = { string.unpack(self:fmt(k), raw, pos) }
+        for j = 1, k do vals[i + j] = (part[j] + shift) * scale end
+        i = i + k
+        pos = pos + k * self.bytes
+    end
+
+    local out
+    if not self.resample then
+        out = vals
+    else
+        out = {}
+        local prev = self.prev
+        local off = prev and 1 or 0
+        local frames = n + off
+        local t, step = self.t, self.step
+        local m = 0
+        local floor = math.floor
+        while t < frames - 1 do
+            local fi = floor(t)
+            local f = t - fi
+            local ia = fi - off
+            local baseA, baseB = ia * c, (ia + 1) * c
+            for ch = 1, c do
+                local a = ia < 0 and prev[ch] or vals[baseA + ch]
+                local b = vals[baseB + ch]
+                m = m + 1
+                out[m] = a + (b - a) * f
+            end
+            t = t + step
+        end
+        self.t = t - (frames - 1)
+        if n > 0 then
+            local last = {}
+            for ch = 1, c do last[ch] = vals[(n - 1) * c + ch] end
+            self.prev = last
+        end
+    end
+
+    -- auf 16 Bit runden und begrenzen
+    local parts = {}
+    local m = #out
+    local floor = math.floor
+    local j = 0
+    while j < m do
+        local k = math.min(480, m - j)
+        local block = {}
+        for q = 1, k do
+            local v = floor(out[j + q] + 0.5)
+            if v > 32767 then v = 32767 elseif v < -32768 then v = -32768 end
+            block[q] = v
+        end
+        parts[#parts + 1] = string.pack("<" .. ("h"):rep(k), table.unpack(block, 1, k))
+        j = j + k
+    end
+    return table.concat(parts)
 end
 
 ------------------------------------------------------------------------------------------------

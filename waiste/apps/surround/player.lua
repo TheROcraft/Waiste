@@ -327,9 +327,12 @@ function Player:playTrack(track, startPos)
     self.infoCache[library.key(track)] = info
     track.duration = info.duration
 
+    -- frameBytes/startFrame im Format der Datei; was an die Speaker geht, ist immer 48 kHz / 16 Bit
     local frameBytes = info.frameBytes
-    local startFrame = math.max(0, math.min(info.frames - 1, math.floor((startPos or 0) * audio.RATE)))
-    if src.setByteRate then src:setByteRate(frameBytes * audio.RATE) end
+    local outFrameBytes = 2 * info.channels
+    local conv = audio.converter(info)
+    local startFrame = math.max(0, math.min(info.frames - 1, math.floor((startPos or 0) * info.rate)))
+    if src.setByteRate then src:setByteRate(frameBytes * info.rate) end
     src:setLimit(info.dataOffset + info.dataBytes)
     src:seek(info.dataOffset + startFrame * frameBytes)
     -- Bei Downloads erst ein paar Sekunden vorladen, sonst stockt es gleich am Anfang
@@ -337,12 +340,14 @@ function Player:playTrack(track, startPos)
     self.needRebuffer = false
 
     self:applySpeakers()
-    self.trackBase = startFrame / audio.RATE
+    self.trackBase = startFrame / info.rate
     self.sent = 0
     self.status = "playing"
     self:notify()
 
     local chunkFrames = math.min(24000, math.floor(audio.MAX_SAMPLES / info.channels))
+    -- so viele Frames aus der Datei lesen, dass nach dem Umrechnen höchstens chunkFrames herauskommen
+    local readFrames = math.max(1, math.floor((chunkFrames - 2) * info.rate / audio.RATE))
     local eqKey, eqProc = nil, nil
     while true do
         -- Nach einem Aussetzer einmal richtig puffern statt ständig kurz zu stocken
@@ -350,9 +355,14 @@ function Player:playTrack(track, startPos)
             self.needRebuffer = false
             src:prebuffer(5)
         end
-        local data = src:read(chunkFrames * frameBytes)
+        local data = src:read(readFrames * frameBytes)
         if not data or #data < frameBytes then break end
         data = data:sub(1, #data - #data % frameBytes)
+        if conv then
+            data = conv:process(data)
+            if #data < outFrameBytes then data = nil end
+        end
+        if data then
         -- Equalizer + Verstärkung über 100% mit Limiter (nur wenn nötig; Änderungen gelten ab dem nächsten Block)
         local boost = math.max(1, math.min(eq.MAX_VOLUME, tonumber(self.cfg.volume) or 1))
         local userKey = eq.key(self.cfg.eq)
@@ -368,7 +378,7 @@ function Player:playTrack(track, startPos)
             eqProc:setGain(boost)
             local t0 = wallClock()
             data = eqProc:process(data)
-            local load = (wallClock() - t0) / ((#data / frameBytes) / audio.RATE)
+            local load = (wallClock() - t0) / ((#data / outFrameBytes) / audio.RATE)
             self.dspLoad = self.dspLoad and (self.dspLoad * 0.6 + load * 0.4) or load
             self.limiting = eqProc.limited > 0
             -- Schutz: braucht der EQ zu viel Rechenzeit, hängt sonst alles (Ton, Bildschirm, Bedienung)
@@ -382,7 +392,8 @@ function Player:playTrack(track, startPos)
             self.dspLoad = nil
         end
         self:send(data, info.channels)
-        self.sent = self.sent + #data / frameBytes
+        self.sent = self.sent + #data / outFrameBytes
+        end
     end
 end
 

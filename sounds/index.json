@@ -8,6 +8,16 @@
       "rate": 48000,
       "bits": 16,
       "duration": 33.9
+    },
+    {
+      "file": "Staying.Alive.wav",
+      "name": "Staying Alive",
+      "size": 168218268,
+      "url": "https://github.com/TheROcraft/Waiste/releases/download/sounds/Staying.Alive.wav",
+      "channels": 8,
+      "rate": 48000,
+      "bits": 16,
+      "duration": 219.03
     }
   ]
 }

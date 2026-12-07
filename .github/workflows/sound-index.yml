@@ -1,4 +1,6 @@
-# Aktualisiert sounds/index.json (Dauer, Kanaele, Fehler) automatisch, sobald Sounds hochgeladen werden.
+# Aktualisiert sounds/index.json (Dauer, Kanaele, Fehler) automatisch, sobald Sounds hochgeladen werden
+# - im Ordner sounds/ oder als Datei an einem Release. Stuendlich zur Sicherheit, weil GitHub beim
+# Anhaengen einer Datei an ein bestehendes Release kein Ereignis ausloest.
 name: Sound-Index
 
 on:
@@ -6,7 +8,17 @@ on:
     paths:
       - "sounds/**"
       - "!sounds/index.json"
+      - "tools/build_sound_index.py"
+      - ".github/workflows/sound-index.yml"
+  release:
+    types: [published, edited, deleted, unpublished]
+  schedule:
+    - cron: "17 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: sound-index
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -16,7 +28,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: index.json erzeugen
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/build_sound_index.py
       - name: Committen, falls geaendert
         run: |
@@ -28,4 +44,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add sounds/index.json
           git commit -m "Sound-Index aktualisiert"
+          git pull --rebase --autostash || true
           git push
