@@ -59,7 +59,8 @@ Updates benutzt.
 
 **Sounds** (Tab *Sounds*)
 
-- Zeigt alle WAV-Dateien aus dem Ordner [`sounds/`](sounds/) dieses Repos, lokale Dateien
+- Zeigt alle WAV-Dateien aus dem Ordner [`sounds/`](sounds/) dieses Repos, aus den **GitHub-Releases**
+  des Repos (für große Dateien bis 2 GB, siehe [sounds/README.md](sounds/README.md)), lokale Dateien
   (`/sounds/*.wav`, Disketten) und eigene URLs (`+URL`).
 - Klick = abspielen, `+` = an die Warteschlange hängen, Rechtsklick = Menü.
 - Unten: zurück, Play/Pause, vor, Stop, Fortschritt (anklicken = spulen), Lautstärke.

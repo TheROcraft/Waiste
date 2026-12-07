@@ -1,4 +1,5 @@
---- Sound-Bibliothek: Sounds aus dem sounds/-Ordner im Repo, lokale Dateien und eigene URLs.
+--- Sound-Bibliothek: Sounds aus dem sounds/-Ordner im Repo, aus GitHub-Releases (für große Dateien bis 2 GB),
+-- lokale Dateien und eigene URLs.
 local library = {}
 
 library.FOLDER = "sounds"
@@ -43,6 +44,33 @@ local function fromApi(repo, branch)
                 name = stripExt(item.name), file = item.name, size = item.size, source = "repo",
                 url = ("https://raw.githubusercontent.com/%s/%s/%s"):format(repo, branch, library.encodePath(item.path)),
             }
+        end
+    end
+    return tracks
+end
+
+--- WAV-Dateien, die an GitHub-Releases hängen. Für große Dateien: im Repo sind max. 100 MB erlaubt
+-- (im Browser 25 MB), an einem Release bis 2 GB. Gestreamt wird in Stücken (Range), CC folgt der
+-- Weiterleitung von github.com zum Download-Server und schickt den Range-Header mit.
+local function fromReleases(repo)
+    local body, err = get(("https://api.github.com/repos/%s/releases?per_page=20"):format(repo),
+        { Accept = "application/vnd.github+json" })
+    if not body then return nil, err end
+    local ok, list = pcall(textutils.unserializeJSON, body)
+    if not ok or type(list) ~= "table" then return nil, "Releases unlesbar" end
+    local tracks, seen = {}, {}
+    for _, rel in ipairs(list) do
+        if type(rel) == "table" and not rel.draft and type(rel.assets) == "table" then
+            for _, a in ipairs(rel.assets) do
+                if type(a) == "table" and type(a.name) == "string" and isWav(a.name)
+                    and type(a.browser_download_url) == "string" and not seen[a.name] then
+                    seen[a.name] = true
+                    tracks[#tracks + 1] = {
+                        name = stripExt(a.name):gsub("[._]", " "), file = a.name, size = a.size, source = "release",
+                        url = a.browser_download_url,
+                    }
+                end
+            end
         end
     end
     return tracks
@@ -112,6 +140,14 @@ function library.load(repo, branch, custom)
     repoTracks = repoTracks or {}
     table.sort(repoTracks, function(a, b) return a.name:lower() < b.name:lower() end)
     for _, t in ipairs(repoTracks) do tracks[#tracks + 1] = t end
+
+    local released, relErr = fromReleases(repo)
+    if released then
+        table.sort(released, function(a, b) return a.name:lower() < b.name:lower() end)
+        for _, t in ipairs(released) do tracks[#tracks + 1] = t end
+    elseif repoTracks[1] == nil then
+        notes[#notes + 1] = "Releases nicht ladbar: " .. tostring(relErr)
+    end
 
     local disk = fromDisk()
     table.sort(disk, function(a, b) return a.name:lower() < b.name:lower() end)

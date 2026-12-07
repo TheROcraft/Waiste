@@ -26,7 +26,18 @@ WAV ist unkomprimiert: Stereo ≈ 11 MB pro Minute, 5.1 ≈ 34 MB pro Minute.
 
 - Im Browser hochladen: max. **25 MB** pro Datei (≈ 2 Minuten Stereo)
 - Per `git push`: max. **100 MB** pro Datei (≈ 9 Minuten Stereo)
-- Größer: Git LFS benutzen – die App erkennt LFS-Dateien und lädt sie von `media.githubusercontent.com`
+- **Größer (bis 2 GB): als GitHub-Release hochladen** – siehe unten. Das ist der beste Weg für große Dateien.
+- Git LFS geht auch (die App erkennt LFS-Dateien), aber GitHub erlaubt kostenlos nur 1 GB Download pro Monat.
+
+### Große Dateien über ein Release
+
+1. Im Repo rechts auf **Releases** → **Draft a new release** (bzw. ein bestehendes Release → *Edit*).
+2. Tag z.B. `sounds` eintragen (*Create new tag*), Titel egal.
+3. Die `.wav`-Dateien unten in *Attach binaries* ziehen und warten, bis der Upload fertig ist.
+4. **Publish release** (kein Entwurf – Entwürfe sieht die App nicht).
+
+In der App im Tab *Sounds* auf **Neu** klicken – die Dateien stehen dann in der Liste. Leerzeichen im
+Dateinamen macht GitHub zu Punkten, die App zeigt sie wieder als Leerzeichen an.
 
 Die App lädt die Datei in Stücken während sie spielt; die Größe auf dem Computer spielt also
 keine Rolle.
