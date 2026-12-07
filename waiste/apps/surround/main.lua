@@ -12,6 +12,8 @@ local updater = require "core.updater"
 local room = require "apps.surround.room"
 local library = require "apps.surround.library"
 local Player = require "apps.surround.player"
+local Visual = require "apps.surround.visual"
+local eq = require "apps.surround.eq"
 
 local APP_ID = "surround"
 local SB = 16 -- Breite der Seitenleiste
@@ -24,6 +26,10 @@ local DEFAULTS = {
     nextId = 1,
     volume = 1,
     crossover = true,
+    upmix = "ambient",
+    distance = true,
+    screen = true,
+    eq = { bass = 0, mid = 0, treble = 0 },
     range = 0,
     loop = "off",
     custom = {},
@@ -38,6 +44,7 @@ local function save() store.save("surround", cfg) end
 
 local player = Player.new(cfg)
 player.onSave = save
+local visual = Visual.new(cfg, player)
 
 local state = updater.loadState()
 
@@ -45,7 +52,7 @@ local S = {
     tab = "room",
     selSpeaker = nil, selGroup = nil,
     pressed = nil, drag = nil, hover = nil,
-    scrollX = 0, scrollZ = 0, listScroll = 0, groupScroll = 0, libScroll = 0, queueScroll = 0,
+    listScroll = 0, groupScroll = 0, libScroll = 0, queueScroll = 0,
     speakers = {}, online = {},
     tracks = {}, libStatus = "",
     jobs = {},
@@ -145,8 +152,10 @@ end
 -- Tests
 ------------------------------------------------------------------------------------------------
 
+local function isOnline(name) return S.online[name] == true end
+
 local function groupSet(g)
-    return { id = g.id, speakers = g.speakers, low = room.modeOf(cfg, g) == "low" }
+    return { id = g.id, speakers = room.activeSpeakers(g, isOnline), low = room.modeOf(cfg, g) == "low" }
 end
 
 local function testGroup(g)
@@ -223,29 +232,71 @@ local function drop(item, cx, cz)
     end
 end
 
-local function cellAt(x, y)
+--- Raster-Feld unter dem Mauszeiger (ein Feld kann bei großen Räumen mehrere Blöcke zeigen).
+local function regionAt(x, y)
     if not G.x0 then return nil end
-    if x < G.x0 or x >= G.x0 + G.cols * 2 or y < G.y0 or y >= G.y0 + G.rows then return nil end
-    return math.floor((x - G.x0) / 2) + 1 + S.scrollX, y - G.y0 + 1 + S.scrollZ
+    if x < G.x0 or x >= G.x0 + G.cols * G.cw or y < G.y0 or y >= G.y0 + G.rows * G.ch then return nil end
+    return math.floor((x - G.x0) / G.cw) + 1, math.floor((y - G.y0) / G.ch) + 1
+end
+
+--- Welche Blöcke zeigt ein Feld?
+local function regionBlocks(c, r)
+    local x1, z1 = (c - 1) * G.kx + 1, (r - 1) * G.kz + 1
+    return x1, math.min(cfg.room.w, x1 + G.kx - 1), z1, math.min(cfg.room.l, z1 + G.kz - 1)
+end
+
+local function listenerIn(x1, x2, z1, z2)
+    local l = cfg.listener
+    return l.x >= x1 and l.x <= x2 and l.z >= z1 and l.z <= z2
+end
+
+--- Zielblock, wenn etwas auf ein Feld gelegt wird.
+local function pickBlock(c, r, item)
+    local x1, x2, z1, z2 = regionBlocks(c, r)
+    if item.kind ~= "listener" then
+        local own
+        for _, g in ipairs(room.groupsIn(cfg, x1, x2, z1, z2)) do
+            if item.kind == "group" and g.id == item.id then
+                own = g
+            else
+                return g.x, g.z -- auf eine vorhandene Gruppe = stapeln
+            end
+        end
+        if own then return own.x, own.z end
+    end
+    local mx, mz = (x1 + x2) / 2, (z1 + z2) / 2
+    local bx, bz, best
+    for x = x1, x2 do
+        for z = z1, z2 do
+            local free = not isListener(x, z) and not room.groupAt(cfg, x, z)
+            if free then
+                local d = (x - mx) ^ 2 + (z - mz) ^ 2
+                if not best or d < best then bx, bz, best = x, z, d end
+            end
+        end
+    end
+    return bx, bz
 end
 
 local function gridClick(x, y, button)
-    local cx, cz = cellAt(x, y)
-    if not cx then
+    local c, r = regionAt(x, y)
+    if not c then
         S.selGroup = nil
         return
     end
-    local g = room.groupAt(cfg, cx, cz)
+    local x1, x2, z1, z2 = regionBlocks(c, r)
+    local g = room.groupsIn(cfg, x1, x2, z1, z2)[1]
     if button == 2 then
         if g then testGroup(g) end
         return
     end
     if S.selSpeaker then
-        placeSpeaker(S.selSpeaker, cx, cz)
+        local bx, bz = pickBlock(c, r, { kind = "speaker" })
+        if bx then placeSpeaker(S.selSpeaker, bx, bz) else toast("Da ist kein Platz", colors.orange) end
         S.selSpeaker = nil
         return
     end
-    if isListener(cx, cz) then
+    if not g and listenerIn(x1, x2, z1, z2) then
         S.pressed = { kind = "listener" }
         return
     end
@@ -258,6 +309,21 @@ local function gridClick(x, y, button)
     end
 end
 
+--- Verschiebt die ausgewählte Gruppe um einen Block (Pfeile im Gruppen-Menü / Pfeiltasten).
+local function nudge(g, dx, dz)
+    local x = math.max(1, math.min(cfg.room.w, g.x + dx))
+    local z = math.max(1, math.min(cfg.room.l, g.z + dz))
+    if x == g.x and z == g.z then return end
+    if isListener(x, z) then
+        toast("Da sitzt der Hörer", colors.orange)
+    elseif room.groupAt(cfg, x, z) then
+        toast("Dort steht schon eine Gruppe (zum Stapeln ziehen)", colors.orange)
+    else
+        g.x, g.z = x, z
+        changed()
+    end
+end
+
 ------------------------------------------------------------------------------------------------
 -- Zeichnen: Kopfzeile
 ------------------------------------------------------------------------------------------------
@@ -266,6 +332,7 @@ local TABS = {
     { id = "room", label = "Raum" },
     { id = "sounds", label = "Sounds" },
     { id = "options", label = "Optionen" },
+    { id = "eq", label = "EQ" },
 }
 
 local function drawHeader()
@@ -399,16 +466,39 @@ local function drawGroupPanel(g)
     -- Lautstärke
     screen:text(1, 7, " Vol", colors.lightGray, colors.gray)
     local function setVol(delta)
-        g.volume = clamp(math.floor(((g.volume or 1) + delta) * 10 + 0.5) / 10, 0, 3)
+        g.volume = clamp(math.floor(((g.volume or 1) + delta) * 10 + 0.5) / 10, 0, 1)
         changed()
     end
     screen:button(5, 7, "-", { bg = colors.black, onClick = function() setVol(-0.1) end })
     screen:text(8, 7, ("%4d%%"):format(math.floor((g.volume or 1) * 100 + 0.5)), colors.white, colors.gray)
     screen:button(13, 7, "+", { bg = colors.black, onClick = function() setVol(0.1) end })
 
+    -- Position (feinjustieren)
+    screen:text(1, 8, ui.fit((" Pos %d,%d"):format(g.x, g.z), SB - 4, true), colors.lightGray, colors.gray)
+    local arrows = { { "\27", -1, 0 }, { "\26", 1, 0 }, { "\24", 0, -1 }, { "\25", 0, 1 } }
+    for i, a in ipairs(arrows) do
+        local ax = SB - 4 + i
+        screen:text(ax, 8, a[1], colors.white, colors.black)
+        screen:region(ax, 8, 1, 1, { onClick = function() nudge(g, a[2], a[3]) end })
+    end
+
+    -- Wie viele spielen?
+    screen:text(1, 9, " Spielt:", colors.lightGray, colors.gray)
+    screen:button(9, 9, g.play == "all" and "Alle" or "Einer", {
+        width = 7, bg = g.play == "all" and colors.orange or colors.black,
+        fg = g.play == "all" and colors.black or colors.white,
+        onClick = function()
+            g.play = g.play == "all" and "one" or "all"
+            changed()
+            if g.play == "all" then toast("Alle spielen: lauter, kann hohl klingen", colors.orange) end
+        end,
+    })
+
     -- Speaker in der Gruppe
-    screen:text(1, 8, ui.fit(" Speaker (" .. #g.speakers .. "):", SB, true), colors.lightGray, colors.gray)
-    local top, rows = 9, H - 12
+    screen:text(1, 10, ui.fit(" Speaker (" .. #g.speakers .. "):", SB, true), colors.lightGray, colors.gray)
+    local playing = {}
+    for _, n in ipairs(room.activeSpeakers(g, isOnline)) do playing[n] = true end
+    local top, rows = 11, H - 14
     S.groupScroll = clamp(S.groupScroll, 0, #g.speakers - rows)
     screen:region(1, top, SB, rows, { onScroll = function(dir) S.groupScroll = S.groupScroll + dir end })
     for i = 1, rows do
@@ -416,7 +506,7 @@ local function drawGroupPanel(g)
         if not name then break end
         local y = top + i - 1
         local fg = S.online[name] and colors.white or colors.red
-        screen:text(1, y, ui.fit("  " .. shortName(name), SB - 2, true), fg, colors.gray)
+        screen:text(1, y, ui.fit((playing[name] and " \14" or "  ") .. shortName(name), SB - 2, true), fg, colors.gray)
         screen:region(1, y, SB - 2, 1, { onClick = function() testSpeaker(name) end })
         screen:text(SB - 1, y, "x", colors.red, colors.gray)
         screen:region(SB - 2, y, 3, 1, { onClick = function()
@@ -434,88 +524,106 @@ local function drawGroupPanel(g)
     end })
 end
 
-local function drawRoom()
+--- Berechnet, wie der Raum ins Raster passt: Zeichen pro Block (cw x ch) oder Blöcke pro Feld (kx x kz).
+local function layoutGrid()
     local ax, ay = SB + 2, 3
-    local aw, ah = W - SB - 1, H - 5
-    local viewCols = math.max(1, math.floor((aw - 2) / 2))
-    local viewRows = math.max(1, ah - 2)
-    local cols, rows = math.min(viewCols, cfg.room.w), math.min(viewRows, cfg.room.l)
-    S.scrollX = clamp(S.scrollX, 0, cfg.room.w - cols)
-    S.scrollZ = clamp(S.scrollZ, 0, cfg.room.l - rows)
-    local offX = math.floor((aw - 2 - cols * 2) / 2)
-    local offY = math.floor((ah - 2 - rows) / 2)
-    G = { cols = cols, rows = rows, x0 = ax + 1 + offX, y0 = ay + 1 + offY }
+    local iw, ih = W - SB - 3, H - 7 -- Innenfläche ohne Wände
+    local w, l = cfg.room.w, cfg.room.l
+    local kx, kz = math.max(1, math.ceil(w / iw)), math.max(1, math.ceil(l / ih))
+    local cols, rows = math.ceil(w / kx), math.ceil(l / kz)
+    local cw = clamp(math.floor(iw / cols), 1, 4)
+    local ch = clamp(math.floor(ih / rows), 1, 3)
+    -- Ein Zeichen ist ca. 1,5x so hoch wie breit: Blöcke ungefähr quadratisch halten
+    cw = math.min(cw, math.max(1, math.floor(ch * 1.5 + 0.5)))
+    ch = math.min(ch, math.max(1, math.floor(cw / 1.5 + 0.5)))
+    local offX = math.floor((iw - cols * cw) / 2)
+    local offY = math.floor((ih - rows * ch) / 2)
+    G = { cols = cols, rows = rows, cw = cw, ch = ch, kx = kx, kz = kz, x0 = ax + 1 + offX, y0 = ay + 1 + offY }
+end
 
+local function centered(text, width)
+    text = ui.latin(text)
+    if #text > width then text = text:sub(1, width) end
+    local left = math.floor((width - #text) / 2)
+    return (" "):rep(left) .. text .. (" "):rep(width - #text - left)
+end
+
+local function drawRoom()
+    layoutGrid()
     screen:fill(SB + 1, 2, W - SB, H - 3, colors.black)
     screen:fill(SB + 1, 2, 1, H - 3, colors.gray)
 
-    -- Infozeile
     local front = room.fronts[cfg.front] or room.fronts.north
-    local hint
+    local hint, hintColor = nil, colors.gray
+    local active = 0
+    for _, g in ipairs(cfg.groups) do active = active + #room.activeSpeakers(g, isOnline) end
     if S.drag then
         hint = "Loslassen zum Ablegen"
     elseif S.selSpeaker then
         hint = "Feld klicken: " .. shortName(S.selSpeaker) .. " platzieren"
     elseif S.selGroup then
         local g = room.groupById(cfg, S.selGroup)
-        hint = ("%d Speaker | ziehen = verschieben"):format(g and #g.speakers or 0)
+        hint = ("%d Speaker | ziehen/Pfeiltasten = bewegen"):format(g and #g.speakers or 0)
+    elseif active > 7 then
+        hint, hintColor = ("%d spielen! MC kann max. 8 (mit Musik)"):format(active), colors.orange
+    elseif #cfg.groups > 0 then
+        hint = "Beim Hören zur orangen Wand schauen"
     else
         hint = "Links Speaker, dann Feld klicken"
     end
-    screen:text(SB + 3, 2, ui.fit(("%dx%d Bl.  Vorne: %s  \2=Hörer"):format(cfg.room.w, cfg.room.l, front.name), W - SB - 3, true),
-        colors.lightGray, colors.black)
-
-    -- Rahmen (Wände). Die vordere Wand ist orange.
-    local fx0, fy0 = G.x0 - 1, G.y0 - 1
-    local fw, fh = cols * 2 + 2, rows + 2
-    local function wall(side, atEdge)
-        if not atEdge then return colors.gray end
-        return cfg.front == side and colors.orange or colors.lightGray
+    local info = ("%dx%d  Vorne: %s"):format(cfg.room.w, cfg.room.l, front.name)
+    if G.kx > 1 or G.kz > 1 then
+        info = info .. ("  1 Feld=%dx%d"):format(G.kx, G.kz)
+    else
+        info = info .. "  \2=Hörer"
     end
-    local topC = wall("north", S.scrollZ == 0)
-    local botC = wall("south", S.scrollZ + rows >= cfg.room.l)
-    local leftC = wall("west", S.scrollX == 0)
-    local rightC = wall("east", S.scrollX + cols >= cfg.room.w)
-    screen:fill(fx0, fy0, fw, 1, topC, S.scrollZ > 0 and "\30" or " ", colors.white)
-    screen:fill(fx0, fy0 + fh - 1, fw, 1, botC, S.scrollZ + rows < cfg.room.l and "\31" or " ", colors.white)
-    screen:fill(fx0, fy0, 1, fh, leftC, S.scrollX > 0 and "\17" or " ", colors.white)
-    screen:fill(fx0 + fw - 1, fy0, 1, fh, rightC, S.scrollX + cols < cfg.room.w and "\16" or " ", colors.white)
+    screen:text(SB + 3, 2, ui.fit(info, W - SB - 3, true), colors.lightGray, colors.black)
 
-    -- Felder
-    local hoverX, hoverZ
-    if S.drag and S.hover then hoverX, hoverZ = S.hover[1], S.hover[2] end
-    for r = 1, rows do
-        for c = 1, cols do
-            local cx, cz = c + S.scrollX, r + S.scrollZ
-            local px, py = G.x0 + (c - 1) * 2, G.y0 + r - 1
-            local g = room.groupAt(cfg, cx, cz)
-            if hoverX == cx and hoverZ == cz then
-                screen:text(px, py, "++", colors.black, colors.white)
-            elseif isListener(cx, cz) then
-                screen:text(px, py, "\2" .. front.arrow, colors.black, colors.yellow)
+    -- Wände, die vordere ist orange
+    local cw, ch = G.cw, G.ch
+    local fx0, fy0 = G.x0 - 1, G.y0 - 1
+    local fw, fh = G.cols * cw + 2, G.rows * ch + 2
+    local function wall(side) return cfg.front == side and colors.orange or colors.lightGray end
+    screen:fill(fx0, fy0, fw, 1, wall("north"))
+    screen:fill(fx0, fy0 + fh - 1, fw, 1, wall("south"))
+    screen:fill(fx0, fy0, 1, fh, wall("west"))
+    screen:fill(fx0 + fw - 1, fy0, 1, fh, wall("east"))
+
+    local hoverC, hoverR
+    if S.drag and S.hover then hoverC, hoverR = S.hover[1], S.hover[2] end
+    local mid = math.floor((ch - 1) / 2)
+    for r = 1, G.rows do
+        for c = 1, G.cols do
+            local x1, x2, z1, z2 = regionBlocks(c, r)
+            local px, py = G.x0 + (c - 1) * cw, G.y0 + (r - 1) * ch
+            local groups = room.groupsIn(cfg, x1, x2, z1, z2)
+            local g = groups[1]
+            local label, fg, bg
+            if hoverC == c and hoverR == r then
+                label, fg, bg = "+", colors.black, colors.white
             elseif g then
                 local info = channelInfo(g)
-                local text, fg, bg = info.short, darkText(info.color) and colors.black or colors.white, info.color
+                label = cw >= 2 and info.short:gsub(" ", "") or info.tiny
+                fg, bg = darkText(info.color) and colors.black or colors.white, info.color
                 local offline = 0
                 for _, n in ipairs(g.speakers) do if not S.online[n] then offline = offline + 1 end end
-                if #g.speakers > 1 then fg = darkText(info.color) and colors.gray or colors.yellow end
-                if offline == #g.speakers then text, fg = "!!", colors.red end
+                if #groups > 1 then label = tostring(#groups) end
+                if #g.speakers > 1 and #groups == 1 then fg = darkText(info.color) and colors.gray or colors.yellow end
+                if offline == #g.speakers then label, fg = "!", colors.red end
                 if S.selGroup == g.id then fg, bg = info.color, colors.white end
-                if player.testing == g.id then text, fg, bg = "\14\14", colors.black, colors.yellow end
-                screen:text(px, py, text, fg, bg)
+                if player.testing == g.id then label, fg, bg = "\14", colors.black, colors.yellow end
+            elseif listenerIn(x1, x2, z1, z2) then
+                label, fg, bg = cw >= 2 and ("\2" .. front.arrow) or "\2", colors.black, colors.yellow
             else
-                screen:text(px, py, "\183 ", colors.gray, colors.black)
+                label, fg, bg = "\183", colors.gray, colors.black
             end
+            screen:fill(px, py, cw, ch, bg)
+            screen:text(px, py + mid, centered(label, cw), fg, bg)
         end
     end
 
-    screen:region(fx0, fy0, fw, fh, {
-        onClick = gridClick,
-        onScroll = function(dir) S.scrollZ = S.scrollZ + dir end,
-    })
-
-    -- Hinweis unten
-    screen:text(SB + 3, H - 2, ui.fit(hint, W - SB - 3, true), colors.gray, colors.black)
+    screen:region(fx0, fy0, fw, fh, { onClick = gridClick })
+    screen:text(SB + 3, H - 2, ui.fit(hint, W - SB - 3, true), hintColor, colors.black)
 end
 
 local function drawRoomTab()
@@ -746,7 +854,7 @@ local function drawOptionsTab()
             changed()
         end
     end })
-    y = y + 2
+    y = y + 1
 
     screen:text(L, y, "Ton", colors.yellow, colors.black)
     y = y + 1
@@ -756,6 +864,22 @@ local function drawOptionsTab()
         onClick = function() cfg.crossover = not cfg.crossover; changed() end,
     })
     screen:text(x + 1, y, ui.fit("Mit Sub: andere nur >120 Hz", W - x - 1), colors.gray, colors.black)
+    y = y + 1
+    local UPMIX = { ambient = "Raum", copy = "Kopie", off = "Aus" }
+    local UPMIX_HINT = { ambient = "Stereo: hinten nur Raumanteil", copy = "Stereo: hinten = vorne", off = "Stereo: hinten stumm" }
+    screen:text(L, y, "Stereo-Upmix:", colors.lightGray, colors.black)
+    x = screen:button(C + 2, y, UPMIX[cfg.upmix] or "Raum", { width = 7, bg = colors.blue, onClick = function()
+        cfg.upmix = cfg.upmix == "ambient" and "copy" or cfg.upmix == "copy" and "off" or "ambient"
+        changed()
+    end })
+    screen:text(x + 1, y, ui.fit(UPMIX_HINT[cfg.upmix] or "", W - x - 1), colors.gray, colors.black)
+    y = y + 1
+    screen:text(L, y, "Abstand ausgl.:", colors.lightGray, colors.black)
+    x = screen:button(C + 2, y, cfg.distance ~= false and "An" or "Aus", {
+        bg = cfg.distance ~= false and colors.green or colors.gray, width = 5,
+        onClick = function() cfg.distance = cfg.distance == false; changed() end,
+    })
+    screen:text(x + 1, y, ui.fit("Nahe Speaker leiser", W - x - 1), colors.gray, colors.black)
     y = y + 1
     screen:text(L, y, "Reichweite:", colors.lightGray, colors.black)
     x = stepper(C, y, cfg.range > 0 and ("%3d"):format(cfg.range) or "Std", function(d)
@@ -769,7 +893,7 @@ local function drawOptionsTab()
     y = y + 1
     screen:text(L, y, "Lautstärke:", colors.lightGray, colors.black)
     stepper(C, y, ("%3d%%"):format(math.floor(cfg.volume * 100 + 0.5)), function(d)
-        cfg.volume = clamp(math.floor((cfg.volume + d * 0.1) * 10 + 0.5) / 10, 0, 3)
+        cfg.volume = clamp(math.floor((cfg.volume + d * 0.1) * 10 + 0.5) / 10, 0, 1)
         save()
     end)
     y = y + 1
@@ -779,17 +903,32 @@ local function drawOptionsTab()
         changed()
         toast("Alle Gruppen: Kanal + Frequenz = Auto", colors.lime)
     end })
-    y = y + 2
+    y = y + 1
 
     screen:text(L, y, "System", colors.yellow, colors.black)
     y = y + 1
     local st = updater.loadState()
     screen:text(L, y, "Autostart:", colors.lightGray, colors.black)
     local auto = st.autostart == APP_ID
-    screen:button(C + 2, y, auto and "An" or "Aus", { bg = auto and colors.green or colors.gray, width = 5, onClick = function()
+    x = screen:button(C + 2, y, auto and "An" or "Aus", { bg = auto and colors.green or colors.gray, width = 5, onClick = function()
         local ok, msg = updater.setAutostart(not auto and APP_ID or nil)
         if not ok then ui.alert(screen.parent, "Autostart", msg) end
     end })
+    local screens = visual:count()
+    screen:text(x + 2, y, "Bildschirm:", colors.lightGray, colors.black)
+    x = screen:button(x + 14, y, cfg.screen ~= false and "An" or "Aus", {
+        bg = cfg.screen ~= false and colors.green or colors.gray, width = 5,
+        onClick = function()
+            cfg.screen = cfg.screen == false
+            save()
+            if cfg.screen then
+                os.queueEvent("waiste_visual_reset")
+            else
+                for _, sc in pairs(visual.screens) do sc:call("clear", 0) end
+            end
+        end,
+    })
+    screen:text(x + 1, y, screens == 0 and "keiner" or ("%d gefunden"):format(screens), colors.gray, colors.black)
     y = y + 1
     local app = st.apps[APP_ID]
     local version = ("Waiste %s, Surround %s"):format(tostring(st.core), tostring(app and app.version))
@@ -806,6 +945,63 @@ local function drawOptionsTab()
     screen:text(L, y, ui.fit(S.updateStatus, W - 2), colors.lightGray, colors.black)
     y = y + 1
     screen:text(L, y, ui.fit(("Repo: %s (%s)"):format(st.repo, st.branch), W - 2), colors.gray, colors.black)
+end
+
+------------------------------------------------------------------------------------------------
+-- Zeichnen: EQ-Tab
+------------------------------------------------------------------------------------------------
+
+local function setBand(id, value)
+    cfg.eq[id] = clamp(math.floor(value + 0.5), eq.MIN, eq.MAX)
+    save()
+end
+
+local function drawEqTab()
+    screen:fill(1, 2, W, H - 3, colors.black)
+    local on = eq.active(cfg.eq)
+    screen:text(2, 2, "Equalizer", colors.yellow, colors.black)
+    screen:text(13, 2, on and "an" or "aus (alles 0 dB)", on and colors.lime or colors.gray, colors.black)
+
+    local barX, steps = 14, eq.MAX - eq.MIN + 1
+    local y = 4
+    for _, band in ipairs(eq.bands) do
+        local v = cfg.eq[band.id] or 0
+        screen:text(2, y, band.name, colors.white, colors.black)
+        screen:button(barX - 3, y, "-", { bg = colors.gray, onClick = function() setBand(band.id, v - eq.STEP) end })
+        for i = 1, steps do
+            local db = eq.MIN + i - 1
+            local bg = colors.gray
+            if db == 0 then bg = colors.lightGray end
+            if (v > 0 and db > 0 and db <= v) then bg = colors.lime end
+            if (v < 0 and db < 0 and db >= v) then bg = colors.red end
+            screen:text(barX + i - 1, y, " ", colors.white, bg)
+        end
+        screen:region(barX, y, steps, 1, {
+            onClick = function(cx) setBand(band.id, eq.MIN + (cx - barX)) end,
+            onScroll = function(dir) setBand(band.id, v - dir) end,
+        })
+        screen:button(barX + steps, y, "+", { bg = colors.gray, onClick = function() setBand(band.id, v + eq.STEP) end })
+        screen:text(barX + steps + 4, y, ("%+d dB"):format(v), v == 0 and colors.gray or colors.white, colors.black)
+        screen:text(barX, y + 1, band.hint, colors.gray, colors.black)
+        y = y + 3
+    end
+
+    screen:text(2, y, "Voreinstellungen:", colors.lightGray, colors.black)
+    local x = 2
+    y = y + 1
+    for _, p in ipairs(eq.presets) do
+        local active = (cfg.eq.bass or 0) == p.bass and (cfg.eq.mid or 0) == p.mid and (cfg.eq.treble or 0) == p.treble
+        x = screen:button(x, y, p.name, {
+            bg = active and colors.blue or colors.gray,
+            onClick = function()
+                cfg.eq.bass, cfg.eq.mid, cfg.eq.treble = p.bass, p.mid, p.treble
+                save()
+            end,
+        }) + 1
+    end
+    y = y + 2
+    screen:text(2, y, ui.fit("Anheben macht den Rest leiser (kein Übersteuern).", W - 2), colors.gray, colors.black)
+    screen:text(2, y + 1, ui.fit("Am meisten Bass: einen Speaker als Subwoofer.", W - 2), colors.gray, colors.black)
 end
 
 ------------------------------------------------------------------------------------------------
@@ -869,7 +1065,7 @@ local function drawPlayer()
     -- Lautstärke
     local vx = W - 10
     local function vol(d)
-        cfg.volume = clamp(math.floor((cfg.volume + d) * 10 + 0.5) / 10, 0, 3)
+        cfg.volume = clamp(math.floor((cfg.volume + d) * 10 + 0.5) / 10, 0, 1)
         save()
     end
     vx = screen:button(vx, y2, "-", { bg = colors.gray, onClick = function() vol(-0.1) end })
@@ -885,6 +1081,7 @@ local function draw()
     drawHeader()
     if S.tab == "room" then drawRoomTab()
     elseif S.tab == "sounds" then drawSoundsTab()
+    elseif S.tab == "eq" then drawEqTab()
     else drawOptionsTab() end
     drawPlayer()
     screen:finish()
@@ -907,10 +1104,11 @@ local function onKey(key)
             end
         end
     elseif S.tab == "room" then
-        if key == keys.up then S.scrollZ = S.scrollZ - 1
-        elseif key == keys.down then S.scrollZ = S.scrollZ + 1
-        elseif key == keys.left then S.scrollX = S.scrollX - 1
-        elseif key == keys.right then S.scrollX = S.scrollX + 1
+        local g = S.selGroup and room.groupById(cfg, S.selGroup)
+        if g and key == keys.up then nudge(g, 0, -1)
+        elseif g and key == keys.down then nudge(g, 0, 1)
+        elseif g and key == keys.left then nudge(g, -1, 0)
+        elseif g and key == keys.right then nudge(g, 1, 0)
         elseif key == keys.delete or key == keys.backspace then
             if S.selSpeaker then
                 room.removeSpeaker(cfg, S.selSpeaker)
@@ -948,13 +1146,16 @@ local function uiLoop()
             elseif e == "mouse_drag" then
                 if S.pressed then
                     S.drag = S.pressed
-                    local cx, cz = cellAt(ev[3], ev[4])
-                    S.hover = cx and { cx, cz } or nil
+                    local c, r = regionAt(ev[3], ev[4])
+                    S.hover = c and { c, r } or nil
                 end
             elseif e == "mouse_up" then
                 if S.drag and S.tab == "room" then
-                    local cx, cz = cellAt(ev[3], ev[4])
-                    if cx then drop(S.drag, cx, cz) end
+                    local c, r = regionAt(ev[3], ev[4])
+                    if c then
+                        local bx, bz = pickBlock(c, r, S.drag)
+                        if bx then drop(S.drag, bx, bz) else toast("Da ist kein Platz", colors.orange) end
+                    end
                 end
                 S.drag, S.pressed, S.hover = nil, nil, nil
             elseif e == "mouse_scroll" then
@@ -1038,7 +1239,12 @@ scanSpeakers()
 job("library")
 job("check")
 
-local ok, err = pcall(parallel.waitForAny, uiLoop, function() player:run() end, worker)
+local ok, err = pcall(parallel.waitForAny, uiLoop, function() player:run() end, worker, function()
+    visual:run(function() return cfg.screen ~= false end, function(g)
+        testGroup(g)
+        redraw()
+    end)
+end)
 player:stopSpeakers()
 save()
 

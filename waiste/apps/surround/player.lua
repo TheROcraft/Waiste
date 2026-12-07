@@ -7,6 +7,7 @@
 local audio = require "apps.surround.audio"
 local room = require "apps.surround.room"
 local library = require "apps.surround.library"
+local eq = require "apps.surround.eq"
 
 local Player = {}
 Player.__index = Player
@@ -85,18 +86,40 @@ end
 function Player:applySpeakers()
     local routes = {}
     local cfg = self.cfg
+    local range = (cfg.range and cfg.range > 0) and cfg.range or nil
+    local actualRange
     for _, g in ipairs(cfg.groups) do
         local channel = room.channelOf(cfg, g)
         local mode = room.modeOf(cfg, g)
+        local active = {}
+        for _, name in ipairs(room.activeSpeakers(g, isSpeaker)) do active[name] = true end
         for _, name in ipairs(g.speakers) do
             if isSpeaker(name) then
                 local sp = peripheral.wrap(name)
                 pcall(sp.setGroup, self.syncGroup)
                 pcall(sp.setMode, mode)
-                if cfg.range and cfg.range > 0 then pcall(sp.setRange, cfg.range) end
-                routes[#routes + 1] = { speaker = sp, name = name, channel = channel, group = g }
+                if range then pcall(sp.setRange, range) end
+                if active[name] then
+                    if not actualRange then
+                        local ok, r = pcall(sp.getRange)
+                        if ok and tonumber(r) then actualRange = tonumber(r) end
+                    end
+                    routes[#routes + 1] = { speaker = sp, name = name, channel = channel, group = g, gain = 1 }
+                else
+                    pcall(sp.stop)
+                end
             end
         end
+    end
+    -- Abstand ausgleichen: alle Gruppen kommen beim Hörer gleich laut an
+    if cfg.distance ~= false then
+        local gains = room.distanceGains(cfg, range or actualRange or 24)
+        for _, r in ipairs(routes) do r.gain = gains[r.group] or 1 end
+    end
+    local refName = self.ref and self.ref.name
+    self.ref = nil
+    for _, r in ipairs(routes) do
+        if r.name == refName then self.ref = r end
     end
     self.routes = routes
     self.dirty = false
@@ -104,6 +127,7 @@ function Player:applySpeakers()
 end
 
 function Player:stopSpeakers()
+    self.meter = nil
     for _, g in ipairs(self.cfg.groups) do
         for _, name in ipairs(g.speakers) do
             if isSpeaker(name) then pcall(peripheral.call, name, "stop") end
@@ -113,7 +137,7 @@ end
 
 --- Sekunden, die noch in den Speakern warten.
 function Player:queued()
-    local r = self.routes[1]
+    local r = self.ref or self.routes[1]
     if not r then return 0 end
     local ok, q = pcall(r.speaker.getQueued)
     return ok and tonumber(q) or 0
@@ -136,27 +160,86 @@ function Player:duration()
     return info and info.duration or t.duration
 end
 
+--- Pegel pro Gruppe für die Bildschirm-Anzeige. Wird zeitlich so abgelegt, wie es zu hören ist
+-- (die Speaker spielen ca. 1 Sekunde später, als die Daten geschickt werden).
+function Player:measure(data, count, upmix, delay)
+    local SEG = 5
+    local frames = #data / (2 * count)
+    local levels = audio.levels(data, count, SEG)
+    local start = os.clock() + delay
+    local segLen = frames / audio.RATE / SEG
+    self.meter = self.meter or {}
+    for s = 1, SEG do
+        local byGroup = {}
+        for _, r in ipairs(self.routes) do
+            local weights = audio.route(r.channel, count, upmix)
+            if weights then
+                local lvl = 0
+                for _, w in ipairs(weights) do lvl = lvl + levels[s][w[1]] * math.abs(w[2]) end
+                lvl = math.min(1, lvl) * math.max(0, math.min(1, r.group.volume or 1))
+                byGroup[r.group.id] = math.max(byGroup[r.group.id] or 0, lvl)
+            end
+        end
+        self.meter[#self.meter + 1] = { t = start + (s - 1) * segLen, groups = byGroup }
+    end
+    while #self.meter > 60 do table.remove(self.meter, 1) end
+end
+
+--- Aktuell hörbare Pegel (Gruppen-ID -> 0..1).
+function Player:currentLevels()
+    if self.status ~= "playing" or not self.meter then return nil end
+    local now = os.clock()
+    local current
+    for _, m in ipairs(self.meter) do
+        if m.t <= now then current = m else break end
+    end
+    return current and current.groups
+end
+
 --- Schickt einen Block an alle Speaker und wartet, bis alle ihn angenommen haben.
 function Player:send(data, count)
     if self.dirty then self:applySpeakers() end
     if #self.routes == 0 then error("Keine Speaker im Raum platziert (oder alle offline)", 0) end
-    local master = self.cfg.volume or 1
+
+    -- Aussetzer erkennen: sind die Speaker leergelaufen, kam der Nachschub zu spät
+    if self.sent > 0 and self.ref and self:queued() < 0.02 then
+        self.underruns = (self.underruns or 0) + 1
+        if os.clock() - (self.lastUnderrunMsg or -100) > 15 then
+            self.lastUnderrunMsg = os.clock()
+            self:message("Aussetzer: Nachschub zu langsam (Download/Server)", colors.orange)
+        end
+    end
+
+    -- Lautstärke über 100% würde in der Mod hart übersteuern (Samples werden abgeschnitten)
+    local master = math.max(0, math.min(1, self.cfg.volume or 1))
+    local upmix = self.cfg.upmix or "ambient"
     local mixes = {}
     local pending = {}
     for _, r in ipairs(self.routes) do
-        local list = audio.route(r.channel, count)
-        local vol = math.max(0, math.min(3, master * (r.group.volume or 1)))
+        local weights = audio.route(r.channel, count, upmix)
+        local vol = master * math.max(0, math.min(1, r.group.volume or 1)) * (r.gain or 1)
         local sp = r.speaker
-        if #list == 1 then
-            local index = list[1]
-            pending[#pending + 1] = { r = r, fn = function() return sp.playChannel(data, count, index, vol) end }
+        if not weights then
+            -- Speaker hat für diese Datei nichts zu spielen
+        elseif #weights == 1 then
+            local index = weights[1][1]
+            local v = vol * math.abs(weights[1][2])
+            pending[#pending + 1] = { r = r, fn = function() return sp.playChannel(data, count, index, v) end }
         else
-            local key = table.concat(list, ",")
-            if not mixes[key] then mixes[key] = audio.mixdown(data, count, list) end
+            local parts = {}
+            for _, w in ipairs(weights) do parts[#parts + 1] = w[1] .. ":" .. w[2] end
+            local key = table.concat(parts, ",")
+            if not mixes[key] then mixes[key] = audio.mixdown(data, count, weights) end
             local mono = mixes[key]
             pending[#pending + 1] = { r = r, fn = function() return sp.playAudio(mono, vol) end }
         end
     end
+    if #pending == 0 then
+        error("Kein platzierter Speaker spielt diese Datei (Stereo-Upmix aus?)", 0)
+    end
+    local wasRef = self.ref
+    self.ref = pending[1].r
+    if self.meterOn then self:measure(data, count, upmix, wasRef and self:queued() or 0.75) end
     local started = os.clock()
     while #pending > 0 do
         for i = #pending, 1, -1 do
@@ -223,10 +306,18 @@ function Player:playTrack(track, startPos)
     self:notify()
 
     local chunkFrames = math.min(24000, math.floor(audio.MAX_SAMPLES / info.channels))
+    local eqKey, eqProc = nil, nil
     while true do
         local data = src:read(chunkFrames * frameBytes)
         if not data or #data < frameBytes then break end
         data = data:sub(1, #data - #data % frameBytes)
+        -- Equalizer (nur wenn eingestellt; Änderungen gelten ab dem nächsten Block)
+        local key = eq.key(self.cfg.eq)
+        if key ~= eqKey then
+            eqKey = key
+            eqProc = eq.new(self.cfg.eq, info.channels, audio.RATE)
+        end
+        if eqProc then data = eqProc:process(data) end
         self:send(data, info.channels)
         self.sent = self.sent + #data / frameBytes
     end

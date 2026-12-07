@@ -12,15 +12,17 @@
   "apps": {
     "surround": {
       "name": "Surround",
-      "version": "1.0.0",
-      "description": "Surround-System mit Advanced Speakern (CC: Infrastructure)",
+      "version": "1.1.0",
+      "description": "Surround-System mit Advanced Speakern + Live-Anzeige auf Full-Res Screens",
       "main": "waiste/apps/surround/main.lua",
       "files": [
         "waiste/apps/surround/main.lua",
         "waiste/apps/surround/room.lua",
         "waiste/apps/surround/audio.lua",
         "waiste/apps/surround/player.lua",
-        "waiste/apps/surround/library.lua"
+        "waiste/apps/surround/library.lua",
+        "waiste/apps/surround/visual.lua",
+        "waiste/apps/surround/eq.lua"
       ]
     }
   }

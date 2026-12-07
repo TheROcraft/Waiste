@@ -49,8 +49,13 @@ Updates benutzt.
   - **Frequenz:** *Vollbereich*, *Subwoofer* (nur Bass < 120 Hz) oder *Hochtöner* (nur > 120 Hz).
     Ein Speaker auf *Subwoofer* bekommt automatisch den Bass-Kanal. Ist *Bass-Trennung* an
     (Optionen), spielen alle anderen Speaker automatisch nur noch > 120 Hz, sobald es einen Sub gibt.
-  - **Lautstärke** pro Gruppe, **Test** (Piepton), Speaker aus der Gruppe nehmen, Gruppe löschen.
-- Rechtsklick auf eine Gruppe oder einen Speaker = Testton. Pfeiltasten/Mausrad scrollen große Räume.
+  - **Lautstärke** pro Gruppe, **Position** per Pfeilen, **Test** (Piepton), Speaker aus der Gruppe nehmen, Gruppe löschen.
+  - **Spielt:** *Einer* (Standard: nur der mittlere Speaker des Stapels spielt) oder *Alle*.
+    Mehrere gleiche Speaker auf einem Feld klingen sonst verwaschen (Phasen, zu laut) und
+    verbrauchen Minecrafts Audio-Streams (maximal ~8 gleichzeitig).
+- Rechtsklick auf eine Gruppe oder einen Speaker = Testton.
+- Der ganze Raum ist immer sichtbar; große Räume werden verkleinert dargestellt (ein Feld = mehrere Blöcke).
+- **Beim Hören zur orangen Wand schauen** – Minecraft richtet links/rechts nach der Blickrichtung aus.
 
 **Sounds** (Tab *Sounds*)
 
@@ -61,11 +66,24 @@ Updates benutzt.
   Leertaste = Play/Pause.
 
 **Optionen:** Raumgröße (Breite × Länge in Blöcken), wo vorne ist, Hörer in die Mitte,
-Bass-Trennung, Reichweite der Speaker, Lautstärke, alle Speaker testen, Autostart, Updates.
+Bass-Trennung, Stereo-Upmix, Abstand ausgleichen, Reichweite der Speaker, Lautstärke,
+alle Speaker testen, Autostart, Bildschirm an/aus, Updates.
 
-Wie die Kanäle verteilt werden: Eine Stereo-Datei spielt links/rechts; Center und Subwoofer
-bekommen dann eine Mischung aus beiden, Seiten-/Rücklautsprecher die passende Seite.
-5.1- und 7.1-Dateien werden kanalgenau verteilt.
+**EQ** (Tab *EQ*): Bass (unter ~150 Hz), Mitten (~1 kHz) und Höhen (über ~5 kHz), je −12 bis +12 dB.
+Balken anklicken, Mausrad oder `-`/`+`; Voreinstellungen *Flach*, *Bass+*, *Bass++*, *Sprache*, *Hell*.
+Damit nichts übersteuert, wird beim Anheben der Rest entsprechend leiser – ggf. die Lautstärke erhöhen.
+Für richtig viel Bass zusätzlich einen Speaker als *Subwoofer* einstellen.
+
+**Bildschirm:** Ein *Full-Res Screen* oder *LED Panel* (CC: Infrastructure) im Netzwerk zeigt den Raum
+live: welche Speaker gerade spielen (Pegel-Ringe), welcher Speaker getestet wird und aus welcher Richtung
+der Ton beim Hörer kommt. Die Darstellung passt sich jeder Bildschirmgröße an; mehrere Bildschirme gehen.
+Auf einen Speaker auf dem Bildschirm tippen = Testton.
+
+Wie die Kanäle verteilt werden: Eine Stereo-Datei spielt vorne links/rechts; der Center bekommt eine
+Mischung aus beiden, der Subwoofer den Bass. Hinten/Seite bekommen mit *Stereo-Upmix: Raum* nur den
+Raumanteil (L−R), damit der Ton vorne bleibt; *Kopie* spielt dort dasselbe wie vorne, *Aus* lässt sie still.
+5.1- und 7.1-Dateien werden kanalgenau verteilt. *Abstand ausgleichen* macht nahe Speaker leiser,
+damit alle gleich laut beim Hörer ankommen.
 
 ## Sounds hochladen
 

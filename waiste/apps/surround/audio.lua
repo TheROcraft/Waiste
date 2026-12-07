@@ -20,20 +20,17 @@ audio.layouts = {
     [8] = { "left", "right", "center", "lfe", "rear_left", "rear_right", "side_left", "side_right" },
 }
 
---- Fehlt ein Kanal in der Datei, wird der nächstbeste genommen.
-local fallback = {
-    left = { "left" },
-    right = { "right" },
-    side_left = { "side_left", "rear_left", "left" },
-    side_right = { "side_right", "rear_right", "right" },
-    rear_left = { "rear_left", "side_left", "left" },
-    rear_right = { "rear_right", "side_right", "right" },
-}
-
---- Welche Kanäle der Datei braucht ein Speaker-Kanal?
--- @return Liste von Kanalnummern (1-basiert). Mehr als eine = werden gemischt.
-function audio.route(channel, count)
-    if count == 1 then return { 1 } end
+--- Welche Kanäle der Datei bekommt ein Speaker-Kanal, und wie laut?
+--
+-- Hat die Datei den Kanal nicht (z.B. "Hinten links" bei einer Stereo-Datei), entscheidet `upmix`:
+--   "ambient" (Raumklang): hinten/seitlich nur der Raumanteil (L - R bzw. R - L). Klingt räumlich und
+--                          vermeidet, dass mehrere Speaker exakt dasselbe spielen (das klingt hohl/hallig).
+--   "copy":                einfach die Seite kopieren (L bzw. R) - lauter, aber kann hohl klingen.
+--   "off":                 diese Speaker bleiben bei Stereo stumm.
+--
+-- @return Liste von { kanalNummer, faktor } oder nil (= Speaker bleibt stumm)
+function audio.route(channel, count, upmix)
+    upmix = upmix or "ambient"
     local layout = audio.layouts[count]
     local idx = {}
     for i, name in ipairs(layout) do idx[name] = i end
@@ -43,19 +40,40 @@ function audio.route(channel, count)
         for i, name in ipairs(layout) do
             if name ~= "lfe" then list[#list + 1] = i end
         end
-        return list
-    elseif channel == "center" then
-        if idx.center then return { idx.center } end
-        return { idx.left, idx.right }
+        local out = {}
+        for _, i in ipairs(list) do out[#out + 1] = { i, 1 / #list } end
+        return out
+    end
+    if idx[channel] then return { { idx[channel], 1 } } end
+
+    if count == 1 then
+        if channel == "left" or channel == "right" or channel == "center" or channel == "lfe" or upmix == "copy" then
+            return { { 1, 1 } }
+        end
+        return nil
+    end
+
+    if channel == "center" then
+        return { { idx.left, 0.5 }, { idx.right, 0.5 } }
     elseif channel == "lfe" then
-        if idx.lfe then return { idx.lfe } end
-        if idx.center then return { idx.left, idx.right, idx.center } end
-        return { idx.left, idx.right }
+        if idx.center then return { { idx.left, 1 / 3 }, { idx.right, 1 / 3 }, { idx.center, 1 / 3 } } end
+        return { { idx.left, 0.5 }, { idx.right, 0.5 } }
     end
-    for _, name in ipairs(fallback[channel] or {}) do
-        if idx[name] then return { idx[name] } end
+
+    local kind, side = channel:match("^(%a+)_(%a+)$")
+    if not kind then return nil end
+    local other = side == "left" and "right" or "left"
+    -- Seite fehlt, aber es gibt hinten: Mischung aus vorne und hinten derselben Seite
+    if kind == "side" and idx["rear_" .. side] then
+        return { { idx[side], 0.5 }, { idx["rear_" .. side], 0.5 } }
     end
-    return { idx.left or 1 }
+    if kind == "rear" and idx["side_" .. side] then
+        return { { idx["side_" .. side], 1 } }
+    end
+    -- Stereo/3 Kanäle: nichts für Seiten/hinten in der Datei
+    if upmix == "copy" then return { { idx[side], 1 } } end
+    if upmix == "ambient" then return { { idx[side], 0.5 }, { idx[other], -0.5 } } end
+    return nil
 end
 
 local formats = {}
@@ -68,34 +86,75 @@ local function fmt(count)
     return f
 end
 
---- Mischt einige Kanäle eines Blocks zu einem Mono-Signal (Mittelwert, kein Übersteuern).
+--- Mischt Kanäle eines Blocks mit Faktoren zu einem Mono-Signal.
 -- @tparam string pcm verschachtelte 16-Bit-Frames
 -- @tparam number count Kanäle pro Frame
--- @tparam table list Kanalnummern
+-- @tparam table weights Liste von { kanalNummer, faktor }
 -- @treturn string Mono, 16 Bit little endian
-function audio.mixdown(pcm, count, list)
+function audio.mixdown(pcm, count, weights)
     local frameBytes = 2 * count
     local frames = math.floor(#pcm / frameBytes)
     local per = math.max(1, math.floor(480 / count))
-    local k = #list
+    local k = #weights
+    local ch, gain = {}, {}
+    for j, w in ipairs(weights) do ch[j], gain[j] = w[1], w[2] end
     local out = {}
     local pos = 1
     local done = 0
     local res = {}
+    local floor = math.floor
     while done < frames do
         local n = math.min(per, frames - done)
         local vals = { string.unpack(fmt(n * count), pcm, pos) }
         for f = 0, n - 1 do
             local base = f * count
             local s = 0
-            for j = 1, k do s = s + vals[base + list[j]] end
-            res[f + 1] = math.floor(s / k + 0.5)
+            for j = 1, k do s = s + vals[base + ch[j]] * gain[j] end
+            s = floor(s + 0.5)
+            if s > 32767 then s = 32767 elseif s < -32768 then s = -32768 end
+            res[f + 1] = s
         end
         out[#out + 1] = string.pack(fmt(n), table.unpack(res, 1, n))
         pos = pos + n * frameBytes
         done = done + n
     end
     return table.concat(out)
+end
+
+--- Misst grob die Lautstärke jedes Kanals in `segments` Abschnitten (für die Anzeige).
+-- Es wird nur jedes `step`-te Frame angeschaut, das reicht für eine Pegelanzeige.
+-- @return Liste (pro Abschnitt) von Listen (pro Kanal) mit Pegel 0..1
+function audio.levels(pcm, count, segments, step)
+    step = step or 64
+    local frameBytes = 2 * count
+    local frames = math.floor(#pcm / frameBytes)
+    local per = math.max(1, math.floor(frames / segments))
+    local unpack, sqrt, log = string.unpack, math.sqrt, math.log
+    local out = {}
+    for s = 0, segments - 1 do
+        local sums, n = {}, 0
+        for c = 1, count do sums[c] = 0 end
+        local f = s * per
+        local last = math.min(frames, (s + 1) * per) - 1
+        while f <= last do
+            local pos = f * frameBytes + 1
+            for c = 1, count do
+                local v = unpack("<h", pcm, pos + (c - 1) * 2)
+                sums[c] = sums[c] + v * v
+            end
+            n = n + 1
+            f = f + step
+        end
+        local lv = {}
+        for c = 1, count do
+            local rms = n > 0 and sqrt(sums[c] / n) / 32768 or 0
+            -- -48 dB .. 0 dB -> 0 .. 1
+            local db = rms > 0 and 20 * log(rms, 10) or -100
+            lv[c] = math.max(0, math.min(1, (db + 48) / 48))
+        end
+        out[#out + 1] = lv
+    end
+    return out
 end
 
 --- Erzeugt einen kurzen Testton (Tabelle mit 8-Bit-Samples für playAudio).

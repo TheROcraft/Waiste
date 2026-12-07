@@ -9,15 +9,15 @@ local room = {}
 
 --- Alle Kanäle mit Kurzname (2 Zeichen), Langname und Farbe.
 room.channels = {
-    left       = { short = "FL", name = "Vorne links",       color = colors.blue },
-    right      = { short = "FR", name = "Vorne rechts",      color = colors.red },
-    center     = { short = "C ", name = "Center",            color = colors.green },
-    lfe        = { short = "SW", name = "Subwoofer (LFE)",   color = colors.purple },
-    side_left  = { short = "SL", name = "Seite links",       color = colors.cyan },
-    side_right = { short = "SR", name = "Seite rechts",      color = colors.orange },
-    rear_left  = { short = "RL", name = "Hinten links",      color = colors.lightBlue },
-    rear_right = { short = "RR", name = "Hinten rechts",     color = colors.pink },
-    mono       = { short = "MO", name = "Mono (alle Kanäle)", color = colors.brown },
+    left       = { short = "FL", tiny = "L", name = "Vorne links",       color = colors.blue },
+    right      = { short = "FR", tiny = "R", name = "Vorne rechts",      color = colors.red },
+    center     = { short = "C ", tiny = "C", name = "Center",            color = colors.green },
+    lfe        = { short = "SW", tiny = "B", name = "Subwoofer (LFE)",   color = colors.purple },
+    side_left  = { short = "SL", tiny = "S", name = "Seite links",       color = colors.cyan },
+    side_right = { short = "SR", tiny = "S", name = "Seite rechts",      color = colors.orange },
+    rear_left  = { short = "RL", tiny = "H", name = "Hinten links",      color = colors.lightBlue },
+    rear_right = { short = "RR", tiny = "H", name = "Hinten rechts",     color = colors.pink },
+    mono       = { short = "MO", tiny = "M", name = "Mono (alle Kanäle)", color = colors.brown },
 }
 
 --- Reihenfolge für Menüs und den Speaker-Test (einmal im Uhrzeigersinn um den Hörer).
@@ -94,6 +94,15 @@ function room.groupAt(cfg, x, z)
     end
 end
 
+--- Alle Gruppen in einem Rechteck (für das verkleinerte Raster).
+function room.groupsIn(cfg, x1, x2, z1, z2)
+    local list = {}
+    for _, g in ipairs(cfg.groups) do
+        if g.x >= x1 and g.x <= x2 and g.z >= z1 and g.z <= z2 then list[#list + 1] = g end
+    end
+    return list
+end
+
 function room.groupById(cfg, id)
     for _, g in ipairs(cfg.groups) do
         if g.id == id then return g end
@@ -107,6 +116,42 @@ function room.groupOf(cfg, name)
             if n == name then return g, i end
         end
     end
+end
+
+--- Welche Speaker einer Gruppe spielen wirklich?
+-- Standard ("one"): nur einer (der mittlere). Gestapelte Speaker stehen fast an derselben Stelle;
+-- spielen alle dasselbe, wird die Seite viel lauter, es kann hohl klingen und Minecraft kann nur
+-- 8 Speaker gleichzeitig abspielen. "all": alle spielen.
+function room.activeSpeakers(g, isOnline)
+    local online = {}
+    for _, n in ipairs(g.speakers) do
+        if not isOnline or isOnline(n) then online[#online + 1] = n end
+    end
+    if g.play == "all" or #online <= 1 then return online end
+    return { online[math.ceil(#online / 2)] }
+end
+
+--- Lautstärke-Ausgleich für den Abstand zum Hörer.
+-- Minecraft macht Speaker linear leiser: Lautstärke = 1 - Abstand / Reichweite.
+-- Nähere Gruppen werden so weit leiser gemacht, dass beim Hörer alle gleich laut ankommen.
+-- @return Tabelle Gruppe -> Faktor (0..1), und Liste der Gruppen außer Reichweite
+function room.distanceGains(cfg, range)
+    local att, minAtt = {}, 1
+    local outOfRange = {}
+    for _, g in ipairs(cfg.groups) do
+        local dx, dz = g.x - cfg.listener.x, g.z - cfg.listener.z
+        local d = math.sqrt(dx * dx + dz * dz)
+        local a = 1 - d / range
+        if a < 0.1 then
+            outOfRange[#outOfRange + 1] = g
+            a = 0.1
+        end
+        att[g] = a
+        if a < minAtt then minAtt = a end
+    end
+    local gains = {}
+    for g, a in pairs(att) do gains[g] = minAtt / a end
+    return gains, outOfRange
 end
 
 local function deleteGroup(cfg, group)
@@ -128,7 +173,7 @@ end
 
 local function newGroup(cfg, x, z)
     cfg.nextId = (cfg.nextId or 1)
-    local g = { id = cfg.nextId, x = x, z = z, speakers = {}, channel = "auto", mode = "auto", volume = 1 }
+    local g = { id = cfg.nextId, x = x, z = z, speakers = {}, channel = "auto", mode = "auto", volume = 1, play = "one" }
     cfg.nextId = cfg.nextId + 1
     cfg.groups[#cfg.groups + 1] = g
     return g
