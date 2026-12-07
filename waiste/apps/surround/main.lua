@@ -30,6 +30,7 @@ local DEFAULTS = {
     distance = true,
     screen = true,
     eq = { bass = 0, mid = 0, treble = 0 },
+    subGain = 6,
     range = 0,
     loop = "off",
     custom = {},
@@ -1000,8 +1001,24 @@ local function drawEqTab()
         }) + 1
     end
     y = y + 2
-    screen:text(2, y, ui.fit("Anheben macht den Rest leiser (kein Übersteuern).", W - 2), colors.gray, colors.black)
-    screen:text(2, y + 1, ui.fit("Am meisten Bass: einen Speaker als Subwoofer.", W - 2), colors.gray, colors.black)
+    local sub = clamp(tonumber(cfg.subGain) or 0, 0, 12)
+    local hasSub = false
+    for _, g in ipairs(cfg.groups) do
+        if room.modeOf(cfg, g) == "low" then hasSub = true break end
+    end
+    screen:text(2, y, "Sub-Pegel", colors.white, colors.black)
+    local sx = screen:button(barX - 3, y, "-", { bg = colors.gray, onClick = function()
+        cfg.subGain = clamp(sub - 1, 0, 12); save()
+    end }) + 1
+    local label = ("%+d dB"):format(sub)
+    screen:text(sx, y, label, colors.white, colors.black)
+    screen:region(sx, y, #label, 1, { onScroll = function(dir) cfg.subGain = clamp(sub - dir, 0, 12); save() end })
+    sx = screen:button(sx + #label + 1, y, "+", { bg = colors.gray, onClick = function()
+        cfg.subGain = clamp(sub + 1, 0, 12); save()
+    end }) + 2
+    screen:text(sx, y, ui.fit(hasSub and "nur Speaker auf Subwoofer" or "kein Subwoofer im Raum", W - sx),
+        colors.gray, colors.black)
+    screen:text(2, y + 1, ui.fit("Anheben macht den Rest leiser (kein Übersteuern).", W - 2), colors.gray, colors.black)
 end
 
 ------------------------------------------------------------------------------------------------

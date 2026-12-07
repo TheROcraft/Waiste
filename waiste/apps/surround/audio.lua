@@ -6,6 +6,9 @@
 local audio = {}
 
 audio.RATE = 48000
+--- Verzögerung (Samples) für hinten/Seite, wenn sie aus Stereo erzeugt werden: 15 ms.
+audio.UPMIX_DELAY = 720
+local CENTER_MIX = 0.35
 audio.MAX_SAMPLES = 131072 -- Limit der Advanced Speaker pro Aufruf
 audio.HEADER_BYTES = 65536
 
@@ -47,14 +50,16 @@ function audio.route(channel, count, upmix)
     if idx[channel] then return { { idx[channel], 1 } } end
 
     if count == 1 then
-        if channel == "left" or channel == "right" or channel == "center" or channel == "lfe" or upmix == "copy" then
+        if channel == "left" or channel == "right" or channel == "center" or channel == "lfe" then
             return { { 1, 1 } }
         end
+        if upmix == "copy" then return { { 1, 1 }, delay = true } end
         return nil
     end
 
     if channel == "center" then
-        return { { idx.left, 0.5 }, { idx.right, 0.5 } }
+        -- L+R gemischt, aber -3 dB: L/R spielen die Mitte ja schon, sonst klingt alles mittig-dumpf
+        return { { idx.left, CENTER_MIX }, { idx.right, CENTER_MIX } }
     elseif channel == "lfe" then
         if idx.center then return { { idx.left, 1 / 3 }, { idx.right, 1 / 3 }, { idx.center, 1 / 3 } } end
         return { { idx.left, 0.5 }, { idx.right, 0.5 } }
@@ -71,8 +76,11 @@ function audio.route(channel, count, upmix)
         return { { idx["side_" .. side], 1 } }
     end
     -- Stereo/3 Kanäle: nichts für Seiten/hinten in der Datei
-    if upmix == "copy" then return { { idx[side], 1 } } end
-    if upmix == "ambient" then return { { idx[side], 0.5 }, { idx[other], -0.5 } } end
+    -- delay = true: der Speaker spielt etwas später (audio.UPMIX_DELAY). Das Gehör ortet den Ton dann
+    -- weiter vorne (Präzedenz-Effekt, machen echte Surround-Decoder genauso), statt dass vorne und hinten
+    -- gleichzeitig dasselbe spielen und es verschmiert klingt.
+    if upmix == "copy" then return { { idx[side], 0.7 }, delay = true } end
+    if upmix == "ambient" then return { { idx[side], 0.5 }, { idx[other], -0.5 }, delay = true } end
     return nil
 end
 

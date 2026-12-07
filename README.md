@@ -72,7 +72,9 @@ alle Speaker testen, Autostart, Bildschirm an/aus, Updates.
 **EQ** (Tab *EQ*): Bass (unter ~150 Hz), Mitten (~1 kHz) und Höhen (über ~5 kHz), je −12 bis +12 dB.
 Balken anklicken, Mausrad oder `-`/`+`; Voreinstellungen *Flach*, *Bass+*, *Bass++*, *Sprache*, *Hell*.
 Damit nichts übersteuert, wird beim Anheben der Rest entsprechend leiser – ggf. die Lautstärke erhöhen.
-Für richtig viel Bass zusätzlich einen Speaker als *Subwoofer* einstellen.
+Für richtig viel Bass zusätzlich einen Speaker als *Subwoofer* einstellen. **Sub-Pegel** (0 bis +12 dB,
+Standard +6 dB) macht nur die Subwoofer lauter – mit Bass-Trennung spielt nur noch der Sub den Bass statt
+aller Speaker, ohne Anhebung fehlt sonst Bass.
 
 **Bildschirm:** Ein *Full-Res Screen* oder *LED Panel* (CC: Infrastructure) im Netzwerk zeigt den Raum
 live: welche Speaker gerade spielen (Pegel-Ringe), welcher Speaker getestet wird und aus welcher Richtung
@@ -80,8 +82,18 @@ der Ton beim Hörer kommt. Die Darstellung passt sich jeder Bildschirmgröße an
 Auf einen Speaker auf dem Bildschirm tippen = Testton.
 
 Wie die Kanäle verteilt werden: Eine Stereo-Datei spielt vorne links/rechts; der Center bekommt eine
-Mischung aus beiden, der Subwoofer den Bass. Hinten/Seite bekommen mit *Stereo-Upmix: Raum* nur den
+Mischung aus beiden (−3 dB), der Subwoofer den Bass. Hinten/Seite bekommen mit *Stereo-Upmix: Raum* nur den
 Raumanteil (L−R), damit der Ton vorne bleibt; *Kopie* spielt dort dasselbe wie vorne, *Aus* lässt sie still.
+Bei *Raum* und *Kopie* spielen hinten/Seite 15 ms später – wie bei echten Surround-Decodern: der Ton bleibt
+klar vorne und verschmiert nicht.
+
+**Klang verbessern (in Minecraft):**
+- Einstellungen → Musik & Geräusche: *Schallplatten/Notenblöcke* auf 100 % (die Speaker laufen darüber),
+  *Musik* aus (belegt einen der ~8 Audio-Streams).
+- *Richtungsabhängiger Ton* (Directional Audio) mit Kopfhörern ausprobieren – an und aus vergleichen.
+- Server-Admin: in `serverconfig/ccinfra-server.toml` (Welt-Ordner) unter `[advancedSpeaker]`
+  `bitrate = 96000` auf `128000`–`192000` erhöhen (Standard 96 kbit/s pro Speaker).
+- Hörer nicht direkt neben einen Speaker stellen; 2–3 Blöcke Abstand zu allen klingt gleichmäßiger.
 5.1- und 7.1-Dateien werden kanalgenau verteilt. *Abstand ausgleichen* macht nahe Speaker leiser,
 damit alle gleich laut beim Hörer ankommen.
 

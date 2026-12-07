@@ -104,9 +104,10 @@ function Player:applySpeakers()
                         local ok, r = pcall(sp.getRange)
                         if ok and tonumber(r) then actualRange = tonumber(r) end
                     end
-                    routes[#routes + 1] = { speaker = sp, name = name, channel = channel, group = g, gain = 1 }
+                    routes[#routes + 1] = { speaker = sp, name = name, channel = channel, mode = mode, group = g, gain = 1 }
                 else
                     pcall(sp.stop)
+                    if self.primed then self.primed[name] = nil end
                 end
             end
         end
@@ -128,6 +129,7 @@ end
 
 function Player:stopSpeakers()
     self.meter = nil
+    self.primed = {}
     for _, g in ipairs(self.cfg.groups) do
         for _, name in ipairs(g.speakers) do
             if isSpeaker(name) then pcall(peripheral.call, name, "stop") end
@@ -213,25 +215,36 @@ function Player:send(data, count)
     -- Lautstärke über 100% würde in der Mod hart übersteuern (Samples werden abgeschnitten)
     local master = math.max(0, math.min(1, self.cfg.volume or 1))
     local upmix = self.cfg.upmix or "ambient"
+    -- Subwoofer lauter: mit Bass-Trennung spielt nur noch er den Bass statt aller Speaker.
+    -- Die Lautstärke wirkt in der Mod nach dem Tiefpass, also wird wirklich nur der Bass angehoben.
+    local subGain = 10 ^ ((tonumber(self.cfg.subGain) or 0) / 20)
+    self.primed = self.primed or {}
     local mixes = {}
     local pending = {}
     for _, r in ipairs(self.routes) do
         local weights = audio.route(r.channel, count, upmix)
         local vol = master * math.max(0, math.min(1, r.group.volume or 1)) * (r.gain or 1)
+        if r.mode == "low" then vol = vol * subGain end
         local sp = r.speaker
+        -- Verzögerung nur ganz am Anfang (danach hängt die Mod alles lückenlos an)
+        local delay = weights and weights.delay and not self.primed[r.name] and audio.UPMIX_DELAY or 0
         if not weights then
             -- Speaker hat für diese Datei nichts zu spielen
         elseif #weights == 1 then
             local index = weights[1][1]
-            local v = vol * math.abs(weights[1][2])
-            pending[#pending + 1] = { r = r, fn = function() return sp.playChannel(data, count, index, v) end }
+            local v = math.min(3, vol * math.abs(weights[1][2]))
+            local d = data
+            if delay > 0 then d = string.rep("\0", delay * 2 * count) .. data end
+            pending[#pending + 1] = { r = r, delay = delay, fn = function() return sp.playChannel(d, count, index, v) end }
         else
             local parts = {}
             for _, w in ipairs(weights) do parts[#parts + 1] = w[1] .. ":" .. w[2] end
             local key = table.concat(parts, ",")
             if not mixes[key] then mixes[key] = audio.mixdown(data, count, weights) end
             local mono = mixes[key]
-            pending[#pending + 1] = { r = r, fn = function() return sp.playAudio(mono, vol) end }
+            if delay > 0 then mono = string.rep("\0", delay * 2) .. mono end
+            local v = math.min(3, vol)
+            pending[#pending + 1] = { r = r, delay = delay, fn = function() return sp.playAudio(mono, v) end }
         end
     end
     if #pending == 0 then
@@ -261,6 +274,7 @@ function Player:send(data, count)
                 end
             elseif res then
                 table.remove(pending, i)
+                if p.delay > 0 then self.primed[p.r.name] = true end
             end
         end
         if #pending > 0 then
