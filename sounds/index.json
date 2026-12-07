@@ -19,6 +19,26 @@
       "duration": 33.9
     },
     {
+      "file": "Beat.it.wav",
+      "name": "Beat it",
+      "size": 175129504,
+      "url": "https://github.com/TheROcraft/Waiste/releases/download/sounds/Beat.it.wav",
+      "channels": 8,
+      "rate": 48000,
+      "bits": 16,
+      "duration": 228.03
+    },
+    {
+      "file": "Coldplay.wav",
+      "name": "Coldplay",
+      "size": 192732828,
+      "url": "https://github.com/TheROcraft/Waiste/releases/download/sounds/Coldplay.wav",
+      "channels": 8,
+      "rate": 48000,
+      "bits": 16,
+      "duration": 250.95
+    },
+    {
       "file": "Staying.Alive.wav",
       "name": "Staying Alive",
       "size": 168218268,
