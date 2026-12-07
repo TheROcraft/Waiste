@@ -1,0 +1,27 @@
+{
+  "name": "Waiste",
+  "core": {
+    "version": "1.0.0",
+    "files": [
+      "waiste/launcher.lua",
+      "waiste/core/updater.lua",
+      "waiste/core/ui.lua",
+      "waiste/core/store.lua"
+    ]
+  },
+  "apps": {
+    "surround": {
+      "name": "Surround",
+      "version": "1.0.0",
+      "description": "Surround-System mit Advanced Speakern (CC: Infrastructure)",
+      "main": "waiste/apps/surround/main.lua",
+      "files": [
+        "waiste/apps/surround/main.lua",
+        "waiste/apps/surround/room.lua",
+        "waiste/apps/surround/audio.lua",
+        "waiste/apps/surround/player.lua",
+        "waiste/apps/surround/library.lua"
+      ]
+    }
+  }
+}

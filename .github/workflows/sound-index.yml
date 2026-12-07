@@ -1,0 +1,31 @@
+# Aktualisiert sounds/index.json (Dauer, Kanaele, Fehler) automatisch, sobald Sounds hochgeladen werden.
+name: Sound-Index
+
+on:
+  push:
+    paths:
+      - "sounds/**"
+      - "!sounds/index.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: index.json erzeugen
+        run: python3 tools/build_sound_index.py
+      - name: Committen, falls geaendert
+        run: |
+          if git diff --quiet -- sounds/index.json && git ls-files --error-unmatch sounds/index.json >/dev/null 2>&1; then
+            echo "Keine Aenderung."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sounds/index.json
+          git commit -m "Sound-Index aktualisiert"
+          git push
