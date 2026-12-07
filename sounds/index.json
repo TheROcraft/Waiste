@@ -1,3 +1,13 @@
 {
-  "sounds": []
+  "sounds": [
+    {
+      "file": "Surround_7.1_Sphere_Trailer_Dolby.wav",
+      "name": "Surround_7.1_Sphere_Trailer_Dolby",
+      "size": 6509098,
+      "channels": 2,
+      "rate": 48000,
+      "bits": 16,
+      "duration": 33.9
+    }
+  ]
 }
