@@ -4,8 +4,8 @@
 -- Module, damit der Installer es direkt laden kann.
 --
 -- Ablauf:
---   1. Neuesten Commit des Branches holen (GitHub API). So umgehen wir den Cache von
---      raw.githubusercontent.com. Klappt das nicht (z.B. Rate-Limit), wird der Branchname benutzt.
+--   1. Neuesten Commit des Branches holen (Git-Schnittstelle, sonst GitHub-API). So umgehen wir den
+--      Cache von raw.githubusercontent.com. Klappt beides nicht, wird der Branchname benutzt.
 --   2. manifest.json laden: Welche Apps gibt es, welche Version, welche Dateien.
 --   3. Alle Dateien in den Speicher laden und erst dann schreiben (kein halbes Update).
 
@@ -72,9 +72,20 @@ function updater.rawUrl(repo, ref, path)
     return ("https://raw.githubusercontent.com/%s/%s/%s"):format(repo, ref, path)
 end
 
---- Neuester Commit-Hash des Branches, oder der Branchname, wenn die API nicht erreichbar ist.
+--- Neuester Commit-Hash des Branches, oder der Branchname, wenn nichts klappt.
+-- Zuerst über die Git-Schnittstelle (dieselbe wie bei "git clone"): Die hat kein Anfrage-Limit.
+-- Die GitHub-API erlaubt nur 60 Anfragen pro Stunde pro IP - auf einem Minecraft-Server teilen sich
+-- alle Computer eine IP. Mit dem Branchnamen liefert raw.githubusercontent.com bis zu 5 Minuten alte
+-- Dateien, deshalb ist der Hash wichtig.
 function updater.latestRef(repo, branch)
-    local body = updater.get(
+    local body = updater.get(("https://github.com/%s.git/info/refs?service=git-upload-pack"):format(repo), nil, true)
+    if body then
+        local want = "refs/heads/" .. branch
+        for sha, ref in body:gmatch("(%x+) (refs/[^%s%c]+)") do
+            if ref == want and #sha >= 40 then return sha:sub(-40) end
+        end
+    end
+    body = updater.get(
         ("https://api.github.com/repos/%s/commits/%s"):format(repo, branch),
         { Accept = "application/vnd.github.sha" }
     )

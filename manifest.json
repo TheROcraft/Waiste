@@ -1,7 +1,7 @@
 {
   "name": "Waiste",
   "core": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "files": [
       "waiste/launcher.lua",
       "waiste/core/updater.lua",
