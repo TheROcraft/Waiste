@@ -535,7 +535,7 @@ function Visual:frame(clock)
         if s.w then
             for _, g in ipairs(cfg.groups) do
                 local lv = levels and (levels[g.id] or 0) or nil
-                self:drawGroup(s, g, sizes[g] or 0.5, lv and math.floor(lv * 10 + 0.5) / 10, testing == g.id, blink)
+                self:drawGroup(s, g, sizes[g] or 0.5, lv and math.floor(lv * 5 + 0.5) / 5, testing == g.id, blink)
             end
             self:drawListener(s, sizes.listener or 0.5, angle, math.floor(strength * 5 + 0.5) / 5)
             self:drawHeader(s, title, sub)
@@ -571,7 +571,7 @@ function Visual:run(enabled, onTest)
                 local ok, err = pcall(self.frame, self, os.clock())
                 if not ok then self.lastError = err end
             end
-            timer = os.startTimer(0.16)
+            timer = os.startTimer(0.25)
         elseif ev == "peripheral" or ev == "peripheral_detach" then
             self:scan()
         elseif ev == "screen_resize" then

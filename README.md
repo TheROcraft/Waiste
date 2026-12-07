@@ -77,7 +77,16 @@ Präsenz (3,5 kHz), Höhen (10 kHz). Balken anklicken, Mausrad oder `-`/`+`; Vor
 **Lautstärke bis 300 %** (unten in der Leiste, im EQ-Tab oder in den Optionen): Über 100 % verstärkt Waiste
 selbst und ein **Limiter** regelt Spitzen sanft herunter, statt sie abzuschneiden – lauter ohne Kratzen.
 Die Zahl wird dann orange. EQ-Anhebungen senken das Signal nur noch um die Hälfte ab, den Rest fängt
-ebenfalls der Limiter. EQ und Boost brauchen Rechenzeit; bei 5.1/7.1-Dateien eher sparsam einsetzen.
+ebenfalls der Limiter.
+
+EQ und Boost rechnen in Lua auf jedem Sample und brauchen Rechenzeit – jedes aktive Band kostet extra,
+bei 7.1 achtmal so viel wie bei Mono. Der EQ-Tab zeigt die **Last** an. Wird es zu viel (über 45 %),
+pausiert die App den EQ für diesen Track automatisch, statt dass Ton, Bildschirm und Bedienung hängen.
+Tipp: für mehr Bass lieber den *Sub-Pegel* hochdrehen – das rechnet die Mod selbst, kostet nichts.
+
+**Streaming:** Dateien aus dem Repo/Releases werden in Stücken geladen, bis zu 4 parallel und ~15 s im
+Voraus. Vor dem Start wird kurz gepuffert; nach einem Aussetzer einmal richtig. Die Meldung zeigt dann
+die gemessene Download-Geschwindigkeit (7.1 braucht ~750 KB/s, 5.1 ~560 KB/s, Stereo ~190 KB/s).
 Für richtig viel Bass zusätzlich einen Speaker als *Subwoofer* einstellen. **Sub-Pegel** (0 bis +12 dB,
 Standard +6 dB) macht nur die Subwoofer lauter – mit Bass-Trennung spielt nur noch der Sub den Bass statt
 aller Speaker, ohne Anhebung fehlt sonst Bass.

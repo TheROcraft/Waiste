@@ -962,7 +962,13 @@ local function drawEqTab()
     local on = eq.active(cfg.eq)
     screen:text(2, 2, "Equalizer", colors.yellow, colors.black)
     screen:text(13, 2, on and "an" or "aus (alles 0 dB)", on and colors.lime or colors.gray, colors.black)
-    if player.limiting then screen:text(W - 8, 2, "Limiter", colors.orange, colors.black) end
+    -- Rechenlast: der EQ läuft in Lua auf jedem Sample
+    if player.eqPaused then
+        screen:text(W - 20, 2, "pausiert: zu langsam", colors.orange, colors.black)
+    elseif player.dspLoad then
+        local pct = math.floor(player.dspLoad * 100 + 0.5)
+        screen:text(W - 9, 2, ("Last %3d%%"):format(pct), pct > 35 and colors.orange or colors.gray, colors.black)
+    end
 
     local barX, steps = 14, eq.MAX - eq.MIN + 1
     local y = 4
@@ -1034,7 +1040,7 @@ local function drawEqTab()
         function(d) cfg.subGain = clamp(sub + d, 0, 12); save() end,
         hasSub and "nur Speaker auf Subwoofer" or "kein Subwoofer im Raum")
 
-    screen:text(2, y, ui.fit("Limiter verhindert Übersteuern bei Boost und EQ.", W - 2), colors.gray, colors.black)
+    screen:text(2, y, ui.fit("Jedes Band kostet Rechenzeit (7.1: wenige Bänder).", W - 2), colors.gray, colors.black)
 end
 
 ------------------------------------------------------------------------------------------------

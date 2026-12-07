@@ -206,9 +206,21 @@ function Player:send(data, count)
     -- Aussetzer erkennen: sind die Speaker leergelaufen, kam der Nachschub zu spät
     if self.sent > 0 and self.ref and self:queued() < 0.02 then
         self.underruns = (self.underruns or 0) + 1
+        self.needRebuffer = true
         if os.clock() - (self.lastUnderrunMsg or -100) > 15 then
             self.lastUnderrunMsg = os.clock()
-            self:message("Aussetzer: Nachschub zu langsam (Download/Server)", colors.orange)
+            local src = self.src
+            local rate = src and src.rate and src:rate()
+            local need = src and src.byteRate
+            if rate and need and rate < need * 1.2 then
+                self:message(("Download zu langsam: %d KB/s, braucht %d KB/s"):format(
+                    math.floor(rate / 1024), math.floor(need / 1024)), colors.orange)
+            elseif rate then
+                self:message(("Aussetzer (Download %d KB/s) - Server/Computer ausgelastet?"):format(
+                    math.floor(rate / 1024)), colors.orange)
+            else
+                self:message("Aussetzer: Nachschub zu langsam (Download/Server)", colors.orange)
+            end
         end
     end
 
@@ -295,7 +307,17 @@ function Player:openSource(track)
     return nil, "Track ohne Quelle"
 end
 
+--- Wanduhr in Sekunden (os.clock zählt in CC nicht die echte Zeit).
+local function wallClock()
+    if os.epoch then return os.epoch("utc") / 1000 end
+    return os.clock()
+end
+--- Höchstens so viel der Zeit darf der EQ rechnen, sonst wird er für diesen Track pausiert.
+local EQ_MAX_LOAD = 0.45
+
 function Player:playTrack(track, startPos)
+    self.eqPaused = nil
+    self.dspLoad = nil
     local src, err = self:openSource(track)
     if not src then error(err, 0) end
     self.src = src
@@ -307,11 +329,12 @@ function Player:playTrack(track, startPos)
 
     local frameBytes = info.frameBytes
     local startFrame = math.max(0, math.min(info.frames - 1, math.floor((startPos or 0) * audio.RATE)))
-    if src.chunk then
-        src.chunk = math.max(512 * 1024, math.min(4 * 1024 * 1024, frameBytes * audio.RATE * 4))
-    end
+    if src.setByteRate then src:setByteRate(frameBytes * audio.RATE) end
     src:setLimit(info.dataOffset + info.dataBytes)
     src:seek(info.dataOffset + startFrame * frameBytes)
+    -- Bei Downloads erst ein paar Sekunden vorladen, sonst stockt es gleich am Anfang
+    if src.prebuffer then src:prebuffer(3) end
+    self.needRebuffer = false
 
     self:applySpeakers()
     self.trackBase = startFrame / audio.RATE
@@ -322,22 +345,41 @@ function Player:playTrack(track, startPos)
     local chunkFrames = math.min(24000, math.floor(audio.MAX_SAMPLES / info.channels))
     local eqKey, eqProc = nil, nil
     while true do
+        -- Nach einem Aussetzer einmal richtig puffern statt ständig kurz zu stocken
+        if self.needRebuffer and src.prebuffer then
+            self.needRebuffer = false
+            src:prebuffer(5)
+        end
         local data = src:read(chunkFrames * frameBytes)
         if not data or #data < frameBytes then break end
         data = data:sub(1, #data - #data % frameBytes)
         -- Equalizer + Verstärkung über 100% mit Limiter (nur wenn nötig; Änderungen gelten ab dem nächsten Block)
         local boost = math.max(1, math.min(eq.MAX_VOLUME, tonumber(self.cfg.volume) or 1))
-        local key = eq.key(self.cfg.eq) .. (boost > 1 and "|boost" or "")
+        local userKey = eq.key(self.cfg.eq)
+        if self.eqPaused and self.eqPaused ~= userKey then self.eqPaused = nil end -- EQ geändert: neu versuchen
+        local settings = self.eqPaused and {} or self.cfg.eq
+        local key = eq.key(settings) .. (boost > 1 and "|boost" or "")
         if key ~= eqKey then
             eqKey = key
-            eqProc = eq.new(self.cfg.eq, info.channels, audio.RATE, boost)
+            eqProc = eq.new(settings, info.channels, audio.RATE, boost)
+            self.dspLoad = nil
         end
         if eqProc then
             eqProc:setGain(boost)
+            local t0 = wallClock()
             data = eqProc:process(data)
+            local load = (wallClock() - t0) / ((#data / frameBytes) / audio.RATE)
+            self.dspLoad = self.dspLoad and (self.dspLoad * 0.6 + load * 0.4) or load
             self.limiting = eqProc.limited > 0
+            -- Schutz: braucht der EQ zu viel Rechenzeit, hängt sonst alles (Ton, Bildschirm, Bedienung)
+            if not self.eqPaused and eq.active(self.cfg.eq) and self.dspLoad > EQ_MAX_LOAD then
+                self.eqPaused = userKey
+                self:message(("EQ pausiert: Computer zu langsam (%d%% Last)"):format(
+                    math.floor(self.dspLoad * 100 + 0.5)), colors.orange)
+            end
         else
             self.limiting = false
+            self.dspLoad = nil
         end
         self:send(data, info.channels)
         self.sent = self.sent + #data / frameBytes

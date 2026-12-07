@@ -262,14 +262,93 @@ end
 local HttpSource = {}
 HttpSource.__index = HttpSource
 
---- HTTP-Quelle. `wait` ist eine Funktion, die auf das nächste Event wartet (und dabei :poll aufruft).
+local function now()
+    if os.epoch then return os.epoch("utc") / 1000 end
+    return os.clock()
+end
+
+--- HTTP-Quelle, die in Stücken (Range-Anfragen) streamt.
+-- Mehrere Anfragen laufen parallel und es wird weit vorausgeladen, damit eine langsame Anfrage
+-- (z.B. die Weiterleitung von github.com) nicht gleich zu einem Aussetzer führt.
+-- `wait` ist eine Funktion, die auf das nächste Event wartet (und dabei :poll aufruft).
 function audio.httpSource(url, wait)
     if not http then return nil, "HTTP ist auf diesem Server deaktiviert" end
-    return setmetatable({
-        url = url, wait = wait,
-        buf = "", pos = 1, nextFetch = 0, limit = math.huge, pending = nil, eof = false,
-        chunk = 1024 * 1024,
+    local self = setmetatable({
+        url = url, wait = wait, gen = 0,
+        chunk = 1024 * 1024, maxInFlight = 4, ahead = 8 * 1024 * 1024,
+        limit = math.huge, retries = 4,
+        bytes = 0, busy = 0, busySince = nil,
     }, HttpSource)
+    self:reset(0)
+    return self
+end
+
+--- Puffer leeren und ab `offset` neu beginnen. Laufende Anfragen werden ignoriert (andere Generation).
+function HttpSource:reset(offset)
+    self.gen = self.gen + 1
+    self.reqs = {}
+    self.inflight = 0
+    self.ready = {}
+    self.pieces, self.head, self.tail, self.avail = {}, 1, 0, 0
+    self.have = offset     -- Ende der lückenlos vorhandenen Daten
+    self.readPos = offset  -- nächstes Byte, das read() liefert
+    self.nextFetch = offset
+    self.done = false
+    if self.busySince then
+        self.busy = self.busy + (now() - self.busySince)
+        self.busySince = nil
+    end
+end
+
+--- Wie schnell der Download wirklich ist (Bytes/s, gemessen während Anfragen liefen).
+function HttpSource:rate()
+    local busy = self.busy + (self.busySince and (now() - self.busySince) or 0)
+    if busy < 1 or self.bytes < 256 * 1024 then return nil end
+    return self.bytes / busy
+end
+
+--- Wie viele Bytes pro Sekunde abgespielt werden -> Stückgröße und Vorlauf passend wählen.
+function HttpSource:setByteRate(bps)
+    self.byteRate = bps
+    self.chunk = math.max(256 * 1024, math.min(2 * 1024 * 1024, math.floor(bps * 1.5)))
+    self.ahead = math.max(4 * 1024 * 1024, math.min(24 * 1024 * 1024, math.floor(bps * 15)))
+end
+
+function HttpSource:endPos()
+    return math.min(self.limit, self.size or math.huge)
+end
+
+function HttpSource:issue(from, to, tries)
+    local sep = self.url:find("?", 1, true) and "&" or "?"
+    local rurl = ("%s%swr=%d-%d"):format(self.url, sep, self.gen, from)
+    local ok, err = http.request {
+        url = rurl, binary = true,
+        headers = { Range = ("bytes=%d-%d"):format(from, to) },
+    }
+    if ok == false then
+        if tostring(err):find("Too many", 1, true) then return false end -- später nochmal
+        error("Download fehlgeschlagen: " .. tostring(err), 0)
+    end
+    self.reqs[rurl] = { from = from, to = to, tries = tries or 0 }
+    self.inflight = self.inflight + 1
+    if not self.busySince then self.busySince = now() end
+    return true
+end
+
+--- Neue Anfragen starten, solange Platz ist.
+function HttpSource:pump()
+    if self.whole then return end
+    local last = self:endPos()
+    while self.inflight < self.maxInFlight and self.nextFetch < last
+        and self.nextFetch - self.readPos < self.ahead do
+        local to = math.min(self.nextFetch + self.chunk, last) - 1
+        if not self:issue(self.nextFetch, to) then break end
+        self.nextFetch = to + 1
+    end
+end
+
+function HttpSource:finished()
+    return self.done or self.have >= self:endPos()
 end
 
 local function lowerHeaders(h)
@@ -278,73 +357,120 @@ local function lowerHeaders(h)
     return out
 end
 
-function HttpSource:start(from, to)
-    self.pending = { from = from, to = to }
-    local ok, err = http.request {
-        url = self.url, binary = true,
-        headers = { Range = ("bytes=%d-%d"):format(from, to) },
-    }
-    if ok == false then
-        self.pending = nil
-        error("Download fehlgeschlagen: " .. tostring(err), 0)
+function HttpSource:append(body)
+    if #body == 0 then return end
+    self.tail = self.tail + 1
+    self.pieces[self.tail] = body
+    self.avail = self.avail + #body
+    self.have = self.have + #body
+end
+
+--- Fertige Stücke in der richtigen Reihenfolge an den Puffer hängen.
+function HttpSource:assemble()
+    while true do
+        local body = self.ready[self.have]
+        if not body then break end
+        self.ready[self.have] = nil
+        if #body == 0 then self.done = true break end
+        self:append(body)
     end
 end
 
---- Verarbeitet http_success / http_failure für unsere Anfrage.
+function HttpSource:finishReq(r)
+    self.inflight = self.inflight - 1
+    if self.inflight == 0 and self.busySince then
+        self.busy = self.busy + (now() - self.busySince)
+        self.busySince = nil
+    end
+end
+
+--- Verarbeitet http_success / http_failure für unsere Anfragen.
 function HttpSource:poll(ev)
-    if not self.pending or ev[2] ~= self.url then return end
+    if ev[1] ~= "http_success" and ev[1] ~= "http_failure" then return end
+    local url = ev[2]
+    if type(url) ~= "string" or url:sub(1, #self.url) ~= self.url then return end
+    local r = self.reqs[url]
+    local handle = ev[1] == "http_success" and ev[3] or ev[4]
+    if not r then
+        -- Antwort auf eine alte Anfrage (z.B. vor dem Spulen)
+        if type(handle) == "table" and handle.close then handle.close() end
+        return
+    end
+    self.reqs[url] = nil
+    self:finishReq(r)
+
     if ev[1] == "http_success" then
-        local h = ev[3]
-        local code = h.getResponseCode()
-        local headers = lowerHeaders(h)
+        local code = handle.getResponseCode()
+        local headers = lowerHeaders(handle)
+        local body = handle.readAll() or ""
+        handle.close()
+        self.bytes = self.bytes + #body
         local range = headers["content-range"]
-        local start = range and tonumber(range:match("bytes%s+(%d+)%-"))
-        if code == 206 and start ~= self.pending.from then
-            h.close() -- Antwort auf eine alte Anfrage (z.B. vor dem Spulen)
-            return
-        end
-        local body = h.readAll() or ""
-        h.close()
-        local total = range and tonumber(range:match("/(%d+)"))
         if code == 206 then
-            self.size = total or self.size
+            self.size = tonumber(range and range:match("/(%d+)")) or self.size
+            local start = tonumber(range and range:match("bytes%s+(%d+)%-"))
+            if start and start ~= r.from then
+                self:retry(r, "falsches Stück")
+                return
+            end
+            self.ready[r.from] = body
+            -- Server hat weniger geschickt als angefragt (und es ist nicht das Dateiende): Rest nachholen
+            local got = r.from + #body
+            if #body > 0 and got <= r.to and got < self:endPos() then
+                self.ready[got] = nil
+                if not self:issue(got, r.to, r.tries) then self.err = "Download fehlgeschlagen" end
+            end
+            self:assemble()
         else
             -- Server kann keine Range-Anfragen: ganze Datei bekommen
             self.size = #body
             self.whole = body
-            body = body:sub(self.pending.from + 1)
+            for k in pairs(self.reqs) do self.reqs[k] = nil end
+            self.inflight = 0
+            local from = self.have
+            self.pieces, self.head, self.tail, self.avail = {}, 1, 0, 0
+            self.have = from
+            self:append(body:sub(from + 1, self:endPos()))
+            self.done = true
         end
-        local from = self.pending.from
-        self.pending = nil
-        self.response = { from = from, body = body }
-        self.buf = self.buf:sub(self.pos) .. body
-        self.pos = 1
-        self.nextFetch = from + #body
-        if self.whole or #body == 0 or self.nextFetch >= math.min(self.limit, self.size or math.huge) then
-            self.eof = true
-        end
-    elseif ev[1] == "http_failure" then
-        local h = ev[4]
-        local code = h and h.getResponseCode and h.getResponseCode()
-        if h then h.close() end
-        self.pending = nil
+    else
+        local code = type(handle) == "table" and handle.getResponseCode and handle.getResponseCode()
+        if type(handle) == "table" and handle.close then handle.close() end
         if code == 416 then
-            self.eof = true
+            self.ready[r.from] = ""
+            self:assemble()
         else
-            error("Download fehlgeschlagen: " .. tostring(ev[3]) .. (code and (" (" .. code .. ")") or ""), 0)
+            self:retry(r, tostring(ev[3]) .. (code and (" (" .. code .. ")") or ""))
         end
     end
 end
 
-local function waitFor(self, check)
-    while not check() do self.wait() end
+--- Kurze Netzprobleme: Stück nochmal anfragen, erst nach mehreren Fehlschlägen aufgeben.
+function HttpSource:retry(r, why)
+    if r.tries + 1 > self.retries then
+        self.err = "Download fehlgeschlagen: " .. why
+        return
+    end
+    if not self:issue(r.from, r.to, r.tries + 1) then
+        self.err = "Download fehlgeschlagen: " .. why
+    end
 end
 
+local function waitFor(self, check)
+    while not check() do
+        if self.err then error(self.err, 0) end
+        self.wait()
+    end
+    if self.err then error(self.err, 0) end
+end
+
+--- Holt die ersten Bytes (WAV-Kopf). Gibt sie zurück, ohne die Leseposition zu ändern.
 function HttpSource:header()
-    self.buf, self.pos, self.eof, self.response = "", 1, false, nil
-    self:start(0, audio.HEADER_BYTES - 1)
-    waitFor(self, function() return self.response ~= nil or self.eof end)
-    local body = self.response and self.response.body or ""
+    self:reset(0)
+    self:issue(0, audio.HEADER_BYTES - 1)
+    self.nextFetch = audio.HEADER_BYTES
+    waitFor(self, function() return self.avail > 0 or self:finished() end)
+    local body = table.concat(self.pieces, "", self.head, self.tail)
     -- Git-LFS: statt der Datei liegt nur ein Zeiger im Repo -> echte Datei von media.githubusercontent.com
     if body:sub(1, 30):find("version https://git-lfs", 1, true) and not self.lfs then
         local media = self.url:gsub("^https://raw%.githubusercontent%.com/", "https://media.githubusercontent.com/media/")
@@ -354,48 +480,67 @@ function HttpSource:header()
             return self:header()
         end
     end
-    return body
+    return body:sub(1, audio.HEADER_BYTES)
 end
 
 function HttpSource:setLimit(limit) self.limit = limit end
 
 function HttpSource:seek(offset)
-    self.pending = nil
-    self.response = nil
     if self.whole then
-        self.buf, self.pos, self.eof = self.whole:sub(1, self.limit), offset + 1, true
+        self:reset(offset)
+        self:append(self.whole:sub(offset + 1, self:endPos()))
+        self.done = true
         return
     end
-    self.buf, self.pos, self.eof, self.nextFetch = "", 1, false, offset
+    self:reset(offset)
 end
 
-function HttpSource:fetchNext()
-    local last = math.min(self.limit, self.size or math.huge) - 1
-    if self.nextFetch > last then
-        self.eof = true
-        return
-    end
-    self:start(self.nextFetch, math.min(self.nextFetch + self.chunk - 1, last))
+--- Wie viele Sekunden Ton schon geladen bereitliegen.
+function HttpSource:buffered()
+    return self.byteRate and self.avail / self.byteRate or 0
+end
+
+--- Wartet, bis `seconds` Sekunden geladen sind (oder die Datei zu Ende ist).
+function HttpSource:prebuffer(seconds)
+    local want = (self.byteRate or 192000) * seconds
+    self:pump()
+    waitFor(self, function()
+        self:pump()
+        return self.avail >= want or self:finished()
+    end)
 end
 
 function HttpSource:read(n)
-    while #self.buf - self.pos + 1 < n and not self.eof do
-        if not self.pending then self:fetchNext() end
-        if self.pending then self.wait() end
+    self:pump()
+    waitFor(self, function()
+        self:pump()
+        return self.avail >= n or self:finished()
+    end)
+    if self.avail == 0 then return nil end
+    -- n Bytes aus den Stücken zusammensetzen
+    local parts, need = {}, math.min(n, self.avail)
+    local got = 0
+    while got < need do
+        local piece = self.pieces[self.head]
+        local take = math.min(#piece, need - got)
+        if take == #piece then
+            parts[#parts + 1] = piece
+            self.pieces[self.head] = nil
+            self.head = self.head + 1
+        else
+            parts[#parts + 1] = piece:sub(1, take)
+            self.pieces[self.head] = piece:sub(take + 1)
+        end
+        got = got + take
     end
-    local data = self.buf:sub(self.pos, self.pos + n - 1)
-    self.pos = self.pos + #data
-    -- Schon mal das nächste Stück laden, solange noch genug im Puffer ist
-    if not self.pending and not self.eof and #self.buf - self.pos + 1 < self.chunk then
-        self:fetchNext()
-    end
-    if #data == 0 then return nil end
-    return data
+    self.avail = self.avail - got
+    self.readPos = self.readPos + got
+    self:pump()
+    return table.concat(parts)
 end
 
 function HttpSource:close()
-    self.pending = nil
-    self.buf = ""
+    self:reset(0)
     self.whole = nil
 end
 
