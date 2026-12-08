@@ -52,10 +52,23 @@ Updates benutzt.
   - **Lautstärke** pro Gruppe, **Position** per Pfeilen, **Test** (Piepton), Speaker aus der Gruppe nehmen, Gruppe löschen.
   - **Spielt:** *Einer* (Standard: nur der mittlere Speaker des Stapels spielt) oder *Alle*.
     Mehrere gleiche Speaker auf einem Feld klingen sonst verwaschen (Phasen, zu laut) und
-    verbrauchen Minecrafts Audio-Streams (maximal ~8 gleichzeitig).
+    verbrauchen Minecrafts Audio-Streams (ohne Mod maximal 8 gleichzeitig).
 - Rechtsklick auf eine Gruppe oder einen Speaker = Testton.
 - Der ganze Raum ist immer sichtbar; große Räume werden verkleinert dargestellt (ein Feld = mehrere Blöcke).
 - **Beim Hören zur orangen Wand schauen** – Minecraft richtet links/rechts nach der Blickrichtung aus.
+
+**Mehr als 8 Speaker** (Client-Mod *Surround Streams*)
+
+- Minecraft spielt fest eingebaut höchstens **8 Streams** gleichzeitig. Jeder spielende Speaker
+  braucht einen – auch Minecraft-Musik und Schallplatten. Ab dem 9. bleibt es stumm.
+- Die Mod [`mod/dist/surroundstreams-neoforge-1.21.1-1.0.0.jar`](mod/dist/) (NeoForge 1.21.1, nur Client)
+  hebt die Grenze auf (Standard 32). In den `mods`-Ordner legen, fertig. Jeder Spieler, der die
+  Anlage hören soll, braucht sie selbst; auf den Server gehört sie nicht (schadet aber nicht).
+- Einstellung: `config/surroundstreams.properties` → `streams=32` (8–128). Im Log steht beim Start
+  `[surroundstreams] Audio-Streams: 32`.
+- Verträgt sich mit *Create: Sound of Steam*. **Nicht** zusammen mit RSLS (*Raise Sound Limit
+  Simplified*) benutzen: RSLS und Sound of Steam stürzen zusammen beim Start ab, und RSLS hebt die
+  8-Stream-Grenze sowieso nicht an. Quellcode und Bauanleitung: [`mod/`](mod/).
 
 **Sounds** (Tab *Sounds*)
 

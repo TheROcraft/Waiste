@@ -1,0 +1,24 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "surroundstreams"
+version = "1.0.0"
+displayName = "Surround Streams"
+description = '''
+Hebt die feste Grenze von 8 gleichzeitigen Audio-Streams in Minecraft auf.
+Gedacht fuer Surround-Anlagen mit mehr als 8 Advanced Speakern (ccinfra).
+Nur Client. Einstellung: config/surroundstreams.properties
+'''
+displayTest = "IGNORE_ALL_VERSION"
+
+[[mixins]]
+config = "surroundstreams.mixins.json"
+
+[[dependencies.surroundstreams]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21,1.21.2)"
+ordering = "NONE"
+side = "CLIENT"
