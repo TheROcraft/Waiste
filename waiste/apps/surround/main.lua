@@ -582,8 +582,11 @@ local function drawRoom()
     elseif S.selGroup then
         local g = room.groupById(cfg, S.selGroup)
         hint = ("%d Speaker | ziehen/Pfeiltasten = bewegen"):format(g and #g.speakers or 0)
-    elseif active > 7 then
-        hint, hintColor = ("%d spielen! MC kann max. 8 (mit Musik)"):format(active), colors.orange
+    elseif active > 8 then
+        -- Minecraft spielt höchstens 8 Streams gleichzeitig (fest im Spiel); der Rest bleibt stumm
+        hint, hintColor = ("MC spielt max. 8 Speaker (jetzt %d)"):format(active), colors.orange
+    elseif active == 8 then
+        hint, hintColor = "8 Speaker: MC-Musik ausschalten!", colors.orange
     elseif #cfg.groups > 0 then
         hint = "Beim Hören zur orangen Wand schauen"
     else
